@@ -1,0 +1,44 @@
+# A map in this program has functions under the names `map` and `filter`. So a call of one of those is a list's walk
+# in most turns, and the map's own function in the others. That one is handed a function as a value, which
+# shares its variable with whoever wrote it.
+stick own = {items: [1, 2, 3], had: null}
+own.map = pack(f) {
+  roll out = []
+  for x in own.items { out.push(f(x) + 1) }
+  own.had = f
+  snuff out
+}
+own.filter = pack(f) {
+  roll out = []
+  for x in own.items { if f(x) { out.push([x]) } }
+  snuff out
+}
+
+pull counted(xs) {
+  roll n = 0
+  stick ys = xs.map(pack(x) {
+    n += x
+    snuff n
+  })
+  snuff [n, ys]
+}
+
+pull chosen(xs) {
+  roll n = 0
+  stick ys = xs.filter(pack(x) {
+    n += 1
+    snuff x != 2
+  })
+  snuff [n, ys]
+}
+
+pull again(n) {
+  roll all = 0
+  for i in 0..n {
+    stick xs = [[i, 1, 2], own]
+    all += counted(xs[int(i % 5 == 4)])[0] + chosen(xs[int(i % 7 == 6)])[0]
+  }
+  snuff all
+}
+exhale counted([5, 6]), counted(own), chosen([1, 2, 3, 4]), chosen(own)
+exhale again(40), own.had(1), own.had(1)

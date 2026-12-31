@@ -1,0 +1,190 @@
+# A walk is handed the function that a variable has. Machine code goes back from the call to find
+# which one that is, and nobody asks when it runs. So here the variable gets another one wherever a
+# script can write to it. An error leads into its catch from the middle of a `try`, with whatever
+# the variable had there (cig-compile's decision 0058).
+pull first(x) {
+  snuff "first ${x}"
+}
+
+pull second(x) {
+  snuff "second ${x}"
+}
+
+pull checked(n) {
+  if n % 3 == 1 {
+    cough "no ${n}"
+  }
+  snuff n
+}
+
+pull each(xs, f) {
+  roll out = []
+  for x in xs {
+    out.push(f(x))
+  }
+  snuff out
+}
+
+pull once(f, x) {
+  snuff f(x)
+}
+
+# In front of an error, behind one, and in the catch.
+pull in_a_try(n) {
+  roll f = first
+  try {
+    checked(n)
+    f = second
+  } ashtray e {
+  }
+  snuff each([n, n + 1], f)
+}
+
+pull in_front(n) {
+  roll f = first
+  try {
+    f = second
+    checked(n)
+    f = pack(x) => [x]
+  } ashtray e {
+  }
+  snuff each([n, n + 1], f)
+}
+
+pull in_the_catch(n) {
+  roll f = first
+  try {
+    checked(n)
+  } ashtray e {
+    f = second
+  }
+  snuff [each([n, n + 1], f), once(f, n)]
+}
+
+# The error itself, under the name that the function had.
+pull by_its_name(n) {
+  stick f = first
+  try {
+    checked(n)
+    snuff each([n], f)
+  } ashtray f {
+    try {
+      snuff each([n], f)
+    } ashtray e {
+      snuff [f.message, e.message]
+    }
+  }
+}
+
+# The error lies where the value of a function was before.
+pull the_error_itself(n) {
+  stick f = pack(x) => [x]
+  each([n], f)
+  try {
+    checked(n)
+  } ashtray e {
+    try {
+      snuff each([n], e)
+    } ashtray why {
+      snuff why.message
+    }
+  }
+}
+
+# One that is written here, with what it captured.
+pull written(n) {
+  roll sum = 0
+  roll f = pack(x) {
+    sum += x
+    snuff sum
+  }
+  try {
+    checked(n)
+    f = pack(x) {
+      sum += x * 10
+      snuff sum
+    }
+  } ashtray e {
+    sum = 100
+  }
+  stick out = each([n, n + 1], f)
+  snuff [sum, out]
+}
+
+# A `finally` that is written out for each way, and one that isn't, since a function is made in it.
+pull in_a_finally(n) {
+  roll f = first
+  try {
+    try {
+      checked(n)
+    } finally {
+      f = second
+    }
+  } ashtray e {
+  }
+  snuff each([n], f)
+}
+
+pull behind_a_finally(n) {
+  roll f = first
+  while true {
+    try {
+      if n % 2 == 0 {
+        break
+      }
+      f = pack(x) => 0 - x
+    } finally {
+      f = [second, first].filter(pack(g) => g != f)[0]
+    }
+    break
+  }
+  snuff each([n], f)
+}
+
+# On one side, in a loop, behind a `continue`, and by somebody who shares the variable.
+pull elsewhere(n) {
+  roll out = []
+  roll f = first
+  if n % 2 == 0 {
+    f = second
+  }
+  out.push(each([n], f))
+  roll g = first
+  for i in 0..n % 3 {
+    if i == 1 {
+      continue
+    }
+    g = second
+  }
+  out.push(each([n], g))
+  roll h = first
+  stick gives = pack() {
+    h = second
+  }
+  if n % 4 == 2 {
+    gives()
+  }
+  out.push(each([n], h))
+  # Each turn has what the one before it left.
+  roll k = first
+  for i in 0..3 {
+    out.push(each([i], k))
+    try {
+      checked(n + i)
+      k = second
+    } ashtray e {
+      k = first
+    }
+  }
+  snuff out
+}
+
+roll all = []
+for turn in 0..200 {
+  for n in 0..7 {
+    all = [in_a_try(n), in_front(n), in_the_catch(n), by_its_name(n), the_error_itself(n), written(n), in_a_finally(n), behind_a_finally(n), elsewhere(n)]
+    if turn == 0 or turn == 199 {
+      exhale all
+    }
+  }
+}

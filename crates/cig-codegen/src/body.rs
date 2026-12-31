@@ -254,7 +254,7 @@ const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
 const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
 const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
-use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
+use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::layout::{WAY_BITS, WAY_SIZE, WAY_SPREAD};
 const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
 const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
@@ -392,6 +392,11 @@ impl Mode {
 /// ([`crate::backend::Backend::compile_to_keep`]); what was refused follows.
 pub const SECOND_WAY: &str = "made the second way, each variable with a register of its own";
 
+/// The same where the body isn't made from a picture of its frame, as nearly every one is
+/// ([`Mode::Walked`]): the walk refused the function, or the back end what the walk had made of
+/// it, or that took more than a body may. Why follows.
+pub const OLDER_WAY: &str = "made the older way, with no picture of its frame";
+
 /// One function's outcome: whether it got a body, and how big that body
 /// is; or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,8 +425,8 @@ pub struct BodyOutcome {
     /// where one left, a closed point's region compiled with no guess
     /// or left to the interpreter, every guess after two lost builds.
     /// And a clause that begins with [`SECOND_WAY`] where the body was made
-    /// the back end's plainer way. Empty with no profile and no such body,
-    /// and where no mark took anything.
+    /// the back end's plainer way, or with [`OLDER_WAY`]. Empty with no profile
+    /// and no such body, and where no mark took anything.
     pub narrowed: Vec<String>,
     /// The pcs of the calls that are written in place in the body, ascending:
     /// a small function's machine code where its `callf` was
@@ -828,17 +833,23 @@ fn bodies_knowing(
                 fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
             )
         };
-        // A function that is not made by its picture has no builtin's walk in it.
-        let walks: BTreeSet<u32> = callees.bares.walks(func).map(|(pc, _)| pc).collect();
-        let without = (!own.placed.is_disjoint(&walks)).then(|| {
-            let mut without = own.clone();
+        // A function that is not made by its picture has no builtin's walk in it, and none of the
+        // script's own that leaves something out. Without those of its own there can still be some in
+        // the functions that it has in place: then it has none in place.
+        let walks = callees.bares.walks(func).map(|(pc, _)| pc);
+        let own_walks = callees.bares.walks_of_its_own(func).map(|(pc, ..)| pc);
+        let walks: BTreeSet<u32> = walks.chain(own_walks).collect();
+        let without = (!own.placed.is_empty()).then(|| own.clone());
+        let is_left = |one: &Result<_, NoBody>| matches!(one, Err(NoBody::Left(why)) if why == splice::NO_WALK);
+        let mut one = compile(own);
+        if let Some(mut without) = without.filter(|_| is_left(&one)) {
             without.placed.retain(|pc| !walks.contains(pc));
-            without
-        });
-        let one = match (compile(own), without) {
-            (Err(NoBody::Left(why)), Some(without)) if why == splice::NO_WALK => compile(without),
-            (one, _) => one,
-        };
+            one = compile(without.clone());
+            if is_left(&one) {
+                without.placed.clear();
+                one = compile(without);
+            }
+        }
         Ok::<_, String>((one, seldom))
     });
 
@@ -1698,6 +1709,7 @@ pub(crate) fn bares<'m>(
         told.map(|(place, to)| (place, to.to_vec())).collect();
     all.extend(records.callees());
     let bares = Bares::of(functions, all.into_iter());
+    let bares = bares.whose_walks(|name| !reach.name(name).may_be(crate::reach::Kinds::FUNCTION));
     match is_seen {
         true => bares,
         false => bares.uncounted(),
@@ -1824,6 +1836,13 @@ impl<'m> Callees<'m> {
                 Some((pc, weight.walked()))
             });
             flow.walks = walks.collect();
+            let own = self.bares.walks_of_its_own(func);
+            let own = own.filter_map(|(pc, called, given)| {
+                let its = given.iter().filter_map(|of| self.weights.get(&of.func));
+                let weight = self.weights.get(&called)?;
+                Some((pc, weight.handed(Weight::of_one_of(its)?)))
+            });
+            flow.walks.extend(own);
         }
         flow
     }
@@ -1871,7 +1890,7 @@ impl<'m> Callees<'m> {
     /// it, are compiled from: each the records of the function it is of, less
     /// what the marks of that function's own builds take.
     fn sites_of(&self, one: &Spliced, func: u32, records: &Records) -> (Sites, Marks) {
-        let mut sites = Sites::default();
+        let mut sites = records.none();
         let mut marks = records.marks(func);
         let left = std::mem::take(&mut marks.left);
         let closed = std::mem::take(&mut marks.closed);
@@ -2108,9 +2127,27 @@ fn lay_out_in_place(
     let (sites, marks) = callees.sites_of(one, func, records);
     let known = Known::of(f, flow, &code, &sites, &marks, mode);
     let class = known.classes(f, flow, &code, &sites, mode);
+    let is_free = |pc: u32| {
+        let d = code.get(pc as usize).and_then(Option::as_ref);
+        d.is_some_and(|d| one.names_one_alone(d))
+    };
+    // The VM runs what a function begins with up to its first native instruction, and comes in there.
+    // If it's for cells alone that this isn't the first of all, and there are none here, the body
+    // begins where the function does.
+    let first = own.plan.resumes.first().copied().unwrap_or(0);
+    let in_front = own.code.iter().take(first as usize).flatten();
+    let is_first = first > 0
+        && in_front
+            .into_iter()
+            .all(|d| one.has_no(d) || one.of_own(d.pc).is_some_and(is_free));
     let how = class.iter().map(|(pc, class)| {
         let planned = match one.is_own(*pc) {
-            true => own.plan.how(one.at(*pc).pc),
+            true => match own.plan.how(one.at(*pc).pc) {
+                // What the runtime did since the variable had a cell.
+                How::Stretch if is_free(*pc) => How::Native,
+                How::Leave if is_first && one.at(*pc).pc < first => How::Native,
+                planned => planned,
+            },
             false => How::Native,
         };
         // A call that is no instruction by itself, but a part of one in place,
@@ -2126,6 +2163,7 @@ fn lay_out_in_place(
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.shares_one(*pc) => How::Leave,
             _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
@@ -2137,7 +2175,12 @@ fn lay_out_in_place(
     let starts = flow.pcs.windows(2).filter(|w| one.cuts(w[0], w[1]));
     let cuts = starts.map(|w| w[1]).collect();
     let resumes = own.plan.resumes.iter();
-    let resumes = resumes.filter_map(|pc| one.of_own(*pc)).collect();
+    let resumes = resumes.map(|pc| match is_first && *pc == first {
+        true => 0,
+        false => one.way_in(*pc),
+    });
+    let resumes: BTreeSet<u32> = resumes.filter_map(|pc| one.of_own(pc)).collect();
+    let resumes = resumes.into_iter().collect();
     let end = f.instrs.len() as u32;
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
@@ -2348,7 +2391,16 @@ fn classes(
 enum NoBody {
     /// The function stays with the bytecode, for this reason.
     Left(String),
-    /// What was made of it is wrong, in a build that audits itself.
+    /// What was made of it is wrong, in a build that audits itself or in one that stops at
+    /// whatever is given up ([`refusals_are_errors`]).
+    Refused(String),
+}
+
+/// Why there is no body of the walk's.
+enum GivenUp {
+    /// It would take more than a body may, and nothing is wrong with it.
+    TooMuch(String),
+    /// The walk refused the function, or the back end what the walk had made of it.
     Refused(String),
 }
 
@@ -2448,7 +2500,14 @@ fn compile_one(
             }
             let begins = one.instructions().filter_map(|(pc, at)| {
                 let own = (one.function_at(pc, func), at.pc);
-                let mut through = callees.walks.at(own)?.to_vec();
+                let mut through = match callees.walks.at(own) {
+                    Some(through) => through.to_vec(),
+                    // Not whatever the function is handed, but maybe with what this call hands it.
+                    None => {
+                        let hold = one.handed(at.within);
+                        (!hold.is_empty()).then(|| callees.bares.begins_with(own, &hold))??
+                    }
+                };
                 if let Some(call) = at.within.checked_sub(1) {
                     let first = one.first(call as usize)?;
                     let bare = callees.bares.at(own.0)?;
@@ -2487,7 +2546,8 @@ fn compile_one(
     let sites = &narrowed.sites;
     let end = f.instrs.len() as u32;
     let one_by_one = || -> Result<crate::ir::Function, String> {
-        if one.as_ref().is_some_and(Spliced::has_walks) {
+        let is_for_the_walk = |one: &Spliced| one.has_walks() || one.leaves_some_out();
+        if one.as_ref().is_some_and(is_for_the_walk) {
             return Err(splice::NO_WALK.to_string());
         }
         // In a function with others in it the exact side: a register the bytecode
@@ -2603,15 +2663,9 @@ fn compile_one(
         let entry = b.create_block();
         let params = b.take_params(entry);
         b.switch_to_block(entry);
-        let ctx = b.declare_var(ADDRESS);
-        b.def_var(ctx, params[0]);
-        let frame = b.declare_var(ADDRESS);
-        let steps = b.declare_var(types::I64);
-        // Defined on every path before any use: each landing reads them.
-        let null = b.ins().iconst(ADDRESS, 0);
-        b.def_var(frame, null);
-        let zero = b.ins().iconst(types::I64, 0);
-        b.def_var(steps, zero);
+        // Where the runtime enters the body each landing reads the last three.
+        let [ctx, frame, steps, record] = called::in_common(&mut b, &params);
+        let (null, zero) = (b.ins().iconst(ADDRESS, 0), b.ins().iconst(types::I64, 0));
         // Nothing is in view when the body is entered.
         let not_seen = |b: &mut Builder| {
             let slot = b.create_slot(InView::SIZE);
@@ -2801,7 +2855,7 @@ fn compile_one(
             func,
             written: guess::written(f, flow, &code),
             table,
-            at: called::entered_as(&mut b, params[1]),
+            record,
             entered: door.is_some(),
             carry_sig,
             f,
@@ -2863,18 +2917,17 @@ fn compile_one(
             landings.push(b.create_block());
         }
         let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
-        let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, e.at, 0);
-        b.ins().brif(is_called, by_a_body, by_the_vm);
+        b.ins().brif(params[called::RECORD], by_a_body, by_the_vm);
         b.switch_to_block(by_the_vm);
-        b.ins().br_table(e.at, defect, &landings);
+        let at = called::entered_at(&mut b, frame);
+        b.ins().br_table(at, defect, &landings);
         // Where the function goes on that a body calls: at its first instruction, as
         // when the VM enters it there.
         b.switch_to_block(by_a_body);
         let begins = match door.filter(|_| plan.resumes.first() == Some(&0)) {
             None => {
                 b.set_cold_block(by_a_body);
-                let bits = b.ins().iconst(types::I64, REFUSED as i64);
-                called::comes_back(&mut b, bits);
+                called::refuses(&mut b, [e.ctx, e.steps]);
                 None
             }
             Some(door) => {
@@ -2887,14 +2940,14 @@ fn compile_one(
         b.switch_to_block(defect);
         b.set_cold_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        called::comes_back(&mut b, bits);
+        called::comes_back(&mut b, [e.ctx, e.steps], bits);
 
         // A landing reads what a body finds when it is entered: the frame,
         // the steps left, and the registers held at that pc.
         for (pc, blk) in plan.resumes.iter().zip(&landings) {
             b.switch_to_block(*blk);
             e.filled = false;
-            e.reload_context(&mut b);
+            e.finds_the_context(&mut b);
             if let Some(begins) = begins.filter(|_| *pc == 0) {
                 b.ins().jump(begins, &[]);
                 b.switch_to_block(begins);
@@ -2972,7 +3025,7 @@ fn compile_one(
     // they hold. Such a function is made the other way, as is one that the back end
     // refuses.
     let walk = |audits: bool| {
-        let made = walked(&walk::Given {
+        let func = walked(&walk::Given {
             seen: None,
             f,
             flow,
@@ -3004,21 +3057,27 @@ fn compile_one(
             loaded: &OnceCell::new(),
             due: &OnceCell::new(),
             audits,
-        });
-        match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {
-            Some(Ok(it)) if it.0.frame_bytes <= cig_native::MAX_BODY_FRAME => Ok(Some(it)),
-            Some(Err(why)) if audits => Err(NoBody::Refused(why)),
-            _ => Ok(None),
+        })?;
+        let made = made_of(&func).map_err(GivenUp::Refused)?;
+        match made.0.frame_bytes {
+            n if n <= cig_native::MAX_BODY_FRAME => Ok(made),
+            n => Err(GivenUp::TooMuch(format!("its frame would take {n} bytes"))),
         }
     };
     let mut made = None;
     if walks {
-        made = walk(audits)?;
-        // What looks at the picture takes room too, much more than the body itself.
-        // Where there isn't so much the function is made as it ships: not looked at,
-        // and still by its picture.
-        if made.is_none() && audits {
-            made = walk(false)?;
+        let by_walk = match walk(audits) {
+            // What looks at the picture takes room too, much more than the body itself.
+            // Where there isn't so much the function is made as it ships: not looked at,
+            // and still by its picture.
+            Err(GivenUp::TooMuch(_)) if audits => walk(false),
+            by_walk => by_walk,
+        };
+        match by_walk {
+            Ok(it) => made = Some(it),
+            Err(GivenUp::Refused(why)) if audits => return Err(NoBody::Refused(why)),
+            Err(GivenUp::Refused(why)) => said.push(is_given_up(OLDER_WAY, &why)?),
+            Err(GivenUp::TooMuch(why)) => said.push(format!("{OLDER_WAY}: {why}")),
         }
         // The other way some of its calls are the runtime's, and that is another plan.
         let is_another = one
@@ -3033,10 +3092,13 @@ fn compile_one(
     let lean = made.as_ref().map(|_| sure).unwrap_or_default();
     let (made, refused) = match made {
         Some(it) => it,
-        None => made_of(&one_by_one()?)?,
+        None => made_of(&one_by_one()?).map_err(|why| match are_refusals_errors() {
+            true => NoBody::Refused(why),
+            false => NoBody::Left(why),
+        })?,
     };
     if let Some(refused) = refused {
-        said.push(format!("{SECOND_WAY}: {refused}"));
+        said.push(is_given_up(SECOND_WAY, &refused)?);
     }
     let Made {
         code,
@@ -3067,7 +3129,7 @@ fn compile_one(
             None => plan.resumes.clone(),
         },
         calls: match &one {
-            Some(one) => one.calls.iter().map(|call| call.placed).collect(),
+            Some(one) => one.rows(),
             None => Vec::new(),
         },
         rings: plan.rings.clone(),
@@ -3098,15 +3160,35 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
-/// Whether every build stops at a function that the walk refuses, as one that audits itself does.
+/// Whether every build stops at a function that it gives up, as one that audits itself does.
 static REFUSALS_ARE_ERRORS: AtomicBool = AtomicBool::new(false);
 
-/// From here on each build that this process makes stops where the walk refuses a function, and says
-/// why ([`Error::BodyRefused`]). A build that ships makes such a function the older way. That is right
-/// and only slower, so nobody would hear of it. For the test suite; nothing a user can reach calls it.
+/// From here on each build that this process makes stops where the walk refuses a function, or the back
+/// end what the walk had made of it, and says why ([`Error::BodyRefused`]). A build that ships makes
+/// such a function a plainer way. That is right and only slower, and but for the function's line in a
+/// report nobody would hear of it. (One that takes more than a body may is made so as well, and is no
+/// error: the suite has a list of its own.) For the test suite; nothing a user can reach calls it.
 #[doc(hidden)]
 pub fn refusals_are_errors() {
     REFUSALS_ARE_ERRORS.store(true, Ordering::Relaxed);
+}
+
+fn are_refusals_errors() -> bool {
+    #[cfg(all(test, target_os = "linux"))]
+    if second_way::ARE_ERRORS.get() {
+        return true;
+    }
+    REFUSALS_ARE_ERRORS.load(Ordering::Relaxed)
+}
+
+/// The function was given up for this reason and is made another `way`: what its line says of that,
+/// or an error ([`refusals_are_errors`]).
+fn is_given_up(way: &str, why: &str) -> Result<String, NoBody> {
+    let said = format!("{way}: {why}");
+    match are_refusals_errors() {
+        true => Err(NoBody::Refused(said)),
+        false => Ok(said),
+    }
 }
 
 /// What the walk has made in this process, by the functions' names: for tests that look into it.
@@ -3115,14 +3197,13 @@ static WALKED: std::sync::Mutex<Vec<(String, crate::ir::Function)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
-/// code. What was made is held to the IR's laws in every build. One that audits itself says
-/// why there is none for a function that should have one ([`refusals_are_errors`]).
+/// code. What was made is held to the IR's laws in every build.
 ///
 /// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
 /// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
 /// places that have no value of their own. If one does, another walk knows where. So does it
 /// of the loops in which a number was taken for a float, which have two versions then.
-fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
+fn walked(given: &walk::Given<'_>) -> Result<crate::ir::Function, GivenUp> {
     /// How many steps there are for a word of bytecode, at the most in the scripts looked at.
     const STEPS: usize = 32;
     let arguments = usize::from(given.f.arity);
@@ -3158,17 +3239,14 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
             made = through(None, &mut seen);
         }
     }
-    let is_an_error = given.audits || REFUSALS_ARE_ERRORS.load(Ordering::Relaxed);
     #[cfg(test)]
     if let (Ok(f), Ok(mut all)) = (&made, WALKED.lock()) {
         all.push((given.f.name.clone(), f.clone()));
     }
-    match made {
-        Ok(f) => Ok(Some(f)),
-        Err(why) if why == walk::TOO_LONG => Ok(None),
-        Err(why) if is_an_error => Err(format!("the walk of {}: {why}", given.f.name)),
-        Err(_) => Ok(None),
-    }
+    made.map_err(|why| match why == walk::TOO_LONG {
+        true => GivenUp::TooMuch(why),
+        false => GivenUp::Refused(format!("the walk of {}: {why}", given.f.name)),
+    })
 }
 
 /// An operand of an inline form.
@@ -3551,9 +3629,8 @@ struct Emit<'a> {
     written: BTreeMap<u32, guess::Written>,
     /// The table of the program's functions, read when the body is entered.
     table: called::Table,
-    /// What the body was entered with: a resume index, or less than zero where another
-    /// body called its function ([`called::entered_as`]).
-    at: Value,
+    /// The record of the call that the body runs, whoever made it.
+    record: Variable,
     /// Another body can enter this one, and gets its result.
     entered: bool,
     carry_sig: Sig,
@@ -3872,7 +3949,7 @@ impl Emit<'_> {
         }
         let pc = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(pc).bits() as i64);
-        called::comes_back(b, bits);
+        called::comes_back(b, [self.ctx, self.steps], bits);
     }
 
     fn block(&self, pc: u32) -> Result<Block, String> {
@@ -4006,14 +4083,23 @@ impl Emit<'_> {
 
     // ----- the context -------------------------------------------------------
 
+    /// What the runtime says where it enters the body: where the frame is and the call's
+    /// record, both of which stay there, and the steps that are left.
+    fn finds_the_context(&self, b: &mut Builder) {
+        let ctx = b.use_var(self.ctx);
+        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
+        b.def_var(self.frame, frame);
+        let record = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+        b.def_var(self.record, record);
+        self.reload_context(b);
+    }
+
     /// What the body takes from the context again when the interpreter
-    /// has run: the frame's address and the steps left. No list is in
+    /// has run: the steps left. No list is in
     /// view after it: the interpreter may have grown one, or put
     /// another value in its register.
     fn reload_context(&self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        b.def_var(self.frame, frame);
         let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         b.def_var(self.steps, steps);
         self.forget_views(b);
@@ -5465,9 +5551,8 @@ impl Emit<'_> {
 
     /// A guess's leave (decision 0010, section 4): `back` is written to
     /// the frame, each register from its machine register as the type
-    /// it is held as; the steps left go to the context; the context's
-    /// flags get the mark that tells the runtime this stop is a
-    /// guess's; and the body returns `At(pc)`.
+    /// it is held as; the context's flags get the mark that tells the
+    /// runtime this stop is a guess's; and the body returns `At(pc)`.
     ///
     /// `back` is every register whose current value is in a machine
     /// register and not in the frame and that is read again
@@ -5480,7 +5565,6 @@ impl Emit<'_> {
         for (r, t) in back {
             self.write_back(b, pc, *r, *t);
         }
-        self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
         let was = b.ins().load(types::I32, ctx, CTX_FLAGS);
         let mark = b
@@ -5495,7 +5579,6 @@ impl Emit<'_> {
     /// whole.
     fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.sync(b, pc);
-        self.flush_steps(b);
         self.stops(b, Stop::At, pc);
         self.filled = true;
     }
@@ -5781,7 +5864,7 @@ impl Emit<'_> {
         let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
         self.load_due(b, from);
-        called::comes_back(b, stop);
+        called::comes_back(b, [self.ctx, self.steps], stop);
         Ok(())
     }
 
@@ -6300,10 +6383,9 @@ impl Emit<'_> {
         b.ins().brif(two, raised, none);
         b.switch_to_block(raised);
         b.set_cold_block(raised);
-        self.flush_steps(b);
         // Which call in place this is in was said before the runtime ran it.
         let bits = b.ins().iconst(types::I64, Stop::Raised(at).bits() as i64);
-        called::comes_back(b, bits);
+        called::comes_back(b, [self.ctx, self.steps], bits);
         b.switch_to_block(ran);
         self.is_back(b, pc);
         self.hide(b, &read);
@@ -6627,8 +6709,7 @@ impl Emit<'_> {
             }
             Op::STEPS => {
                 let s = b.use_var(self.steps);
-                let left = b.ins().iadd_imm_s(s, -i64::from(d.b_u));
-                let spent = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
+                let (left, spent) = b.ins().take_away(s, i64::from(d.b_u));
                 let out = b.create_block();
                 let on = b.create_block();
                 b.set_cold_block(out);
@@ -7935,8 +8016,12 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// function out of what a body says that it captures, with no frame either
 /// ([`walk::captured_here`]).
 /// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
-/// thing that may lie in it by itself. None has any yet.
-const _: () = assert!(cig_native::INTERFACE == 20);
+/// thing that may lie in it by itself. None has any yet. From interface 21 on a function's registers
+/// and the records of calls stay where they are, and a call hands over where the function's are, the
+/// steps that are left and the record that the caller has written ([`called`]). From interface 22 on
+/// a body may say of a register of a call in place that nobody has made the function it would have
+/// ([`Spliced::rows`]).
+const _: () = assert!(cig_native::INTERFACE == 22);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -8823,12 +8908,28 @@ mod scratch {
 #[cfg(all(test, target_os = "linux"))]
 mod second_way {
     //! A body that Flint refuses for its shared registers is made
-    //! once more with none shared, and the function's outcome says so.
+    //! once more with none shared. One that it refuses for anything else is made with no picture
+    //! of its frame, if it was made from one. The function's outcome says so either way, and the
+    //! suite, which has such refusals as errors, gets one.
 
-    use super::SECOND_WAY;
+    use super::{OLDER_WAY, SECOND_WAY};
     use crate::backend::{BackEnd, For};
-    use crate::{script_section_from, Mode};
+    use crate::flint::{with_one_given_up, with_variables_together};
+    use crate::{script_section_from, Error, Mode, ScriptSection};
     use cig_native::{Arch, Rule};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Refusals are errors in what this thread makes ([`super::refusals_are_errors`]).
+        pub(super) static ARE_ERRORS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn with_errors<T>(f: impl FnOnce() -> T) -> T {
+        ARE_ERRORS.set(true);
+        let out = f();
+        ARE_ERRORS.set(false);
+        out
+    }
 
     /// A loop whose variables are all asked for at one place.
     const SUMS: &str = "\
@@ -8844,7 +8945,7 @@ pull sums(n) {
 exhale sums(9)
 ";
 
-    fn clauses(arch: Arch) -> Vec<Vec<String>> {
+    fn made(arch: Arch, mode: Mode) -> Result<ScriptSection, Error> {
         let program = cigscript::syntax::parse(SUMS).expect("it parses");
         assert!(cigscript::check::check(&program, &[]).errors.is_empty());
         let level = cigscript::lower::DEFAULT_LEVEL;
@@ -8854,8 +8955,11 @@ exhale sums(9)
             arch,
             by: BackEnd::Flint,
         };
-        let made = script_section_from(&lowered, to, Rule::Every, Mode::Promoted, None);
-        let made = made.unwrap_or_else(|e| panic!("{e}"));
+        script_section_from(&lowered, to, Rule::Every, mode, None)
+    }
+
+    fn clauses(arch: Arch, mode: Mode) -> Vec<Vec<String>> {
+        let made = made(arch, mode).unwrap_or_else(|e| panic!("{e}"));
         assert!(made.bodies.iter().all(|o| o.compiled), "{:?}", made.bodies);
         made.bodies.into_iter().map(|o| o.narrowed).collect()
     }
@@ -8864,16 +8968,60 @@ exhale sums(9)
     fn a_body_made_the_second_way_says_so() {
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let none: Vec<Vec<String>> = vec![Vec::new(); 2];
-            assert_eq!(clauses(arch), none, "{arch:?}: the first way");
+            for mode in [Mode::Promoted, Mode::Walked, Mode::WalkedAudited] {
+                assert_eq!(clauses(arch, mode), none, "{arch:?}: the first way");
+            }
             // The defect is planted: variables share a register whether
             // their lives meet or not, and the emitter refuses the loop.
-            let said = crate::flint::with_variables_together(|| clauses(arch));
+            let said = with_variables_together(|| clauses(arch, Mode::Promoted));
             let second: Vec<&String> = said.iter().flatten().collect();
             assert!(!second.is_empty(), "{arch:?}: {said:?}");
             for clause in second {
                 let what = clause.strip_prefix(SECOND_WAY).expect("the second way");
                 assert!(what.contains("two variables in one register: "), "{clause}");
             }
+        }
+    }
+
+    #[test]
+    fn a_body_made_the_older_way_says_so() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            // The first function that is made: the back end refuses it, and not what comes next,
+            // which is the same function with no picture.
+            let said = with_one_given_up(|| clauses(arch, Mode::Walked)).concat();
+            assert_eq!(said.len(), 1, "{arch:?}: {said:?}");
+            let what = said[0].strip_prefix(OLDER_WAY).expect("the older way");
+            assert!(what.contains("an instruction has every register"), "{what}");
+        }
+    }
+
+    /// Where refusals are errors nothing is made in place of what was given up.
+    #[test]
+    fn what_is_given_up_is_an_error_to_the_suite() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            for mode in [Mode::Walked, Mode::WalkedAudited] {
+                assert!(with_errors(|| made(arch, mode)).is_ok(), "{arch:?}");
+            }
+            let stops = |planted: Result<ScriptSection, Error>, way: &str, why: &str| {
+                let stops = planted.err().map(|e| e.to_string()).unwrap_or_default();
+                let is = stops.contains("is refused") && stops.contains(way);
+                assert!(is && stops.contains(why), "{arch:?}, {way}: {stops:?}");
+            };
+            let every = "an instruction has every register";
+            let one = || with_one_given_up(|| made(arch, Mode::Walked));
+            stops(with_errors(one), OLDER_WAY, every);
+            // A build that audits itself stops there anyway.
+            stops(
+                with_one_given_up(|| made(arch, Mode::WalkedAudited)),
+                "",
+                every,
+            );
+            let two = || with_variables_together(|| made(arch, Mode::Walked));
+            stops(
+                with_errors(two),
+                SECOND_WAY,
+                "two variables in one register",
+            );
         }
     }
 }

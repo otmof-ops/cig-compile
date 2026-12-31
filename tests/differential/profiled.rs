@@ -77,6 +77,10 @@ pub enum Side {
     /// one it calls is not, and one that is not where what it calls is
     /// ([`SOME`]).
     SomeLeft,
+    /// From the recorded profile without a third of its sites ([`of_a_part`]), as if no run had come
+    /// there: what the program does elsewhere is known, and here it does something for the first
+    /// time.
+    Part,
 }
 
 /// The build of [`Side::SomeLeft`]: what it is called in a row, and the
@@ -167,6 +171,7 @@ impl Side {
             Side::Plan => PLAN[0].0,
             Side::Marks => MARKS[0].0,
             Side::SomeLeft => SOME.0,
+            Side::Part => "c (from a profile of runs that came to a part of it)",
         }
     }
 
@@ -179,12 +184,13 @@ impl Side {
             Side::Plan => PLAN[0].1,
             Side::Marks => MARKS[0].1,
             Side::SomeLeft => SOME.1,
+            Side::Part => "c-profile-part",
         }
     }
 }
 
 /// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`,
-/// `marks`, or several with commas between. Unset, none. A word it does not know stops the suite,
+/// `marks`, `some`, `part`, or several with commas between. Unset, none. A word it does not know stops the suite,
 /// and so does asking where the builds cannot be made: neither may pass
 /// for a run.
 pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
@@ -202,7 +208,10 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
             "plan" => Side::Plan,
             "marks" => Side::Marks,
             "some" => Side::SomeLeft,
-            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan, marks or some"),
+            "part" => Side::Part,
+            other => {
+                panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan, marks, some or part")
+            }
         })
         .collect();
     if sides.is_empty() {
@@ -281,6 +290,8 @@ pub fn bodies_by(
     let mut child = Command::new(cherry.cherry)
         .args(&args)
         .env_clear()
+        // What it gives up is an error, as in this process.
+        .env("CIGCOMPILE_REFUSED", "error")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -388,6 +399,19 @@ pub fn seed_of(script: &str) -> u64 {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(script.as_bytes());
     u64::from_le_bytes(hash[..8].try_into().expect("eight bytes"))
+}
+
+/// `seen` without a third of its sites, chosen by their functions and pcs and the `seed`: no run came
+/// to these instructions. Real runs miss a whole branch, and here it's any instruction. So in every
+/// script there are some that go by the runs, and beside them some that can't.
+pub fn of_a_part(seen: &Profile, seed: u64) -> Profile {
+    let mut part = seen.clone();
+    for f in &mut part.functions {
+        let its = seed ^ u64::from(f.index).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let drawn = |pc: u32| (its ^ u64::from(pc)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 32;
+        f.sites.retain(|site| drawn(site.pc) % 3 != 0);
+    }
+    part
 }
 
 /// Whether the build of `seed` leaves `func` out in `round` of the

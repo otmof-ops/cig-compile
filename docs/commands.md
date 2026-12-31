@@ -675,7 +675,7 @@ generator stage `c` uses (`crates/cig-codegen`), with a bytecode module
 or a script's text going in and a section of machine code coming out.
 
 ```
-cig-cherry --versions
+cig-cherry --versions [--file <MARK>]
 cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 ```
@@ -723,6 +723,11 @@ it, and the `generator` of what it makes; the `generator` line above
 them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
 answers, by which cig tells two compilers apart behind one launcher.
 
+`--file <MARK>` names the file that was started, by its mark: its length, the time it was written and
+the time it last changed, as `1:2.3:4.5`. Where that is the executable that answers, the line is
+`image started`. Whoever started it has the file's bytes and needs no hash of them, and the answer is
+there after 2 ms instead of 13. Behind a launcher the line is the hash, as without the option.
+
 **`bodies`** reads one bytecode module, whole, from standard input: the
 bytes cig keeps for a script, as a program's `bytecode` section holds
 them. It writes one stage `c` section to standard output, as a
@@ -750,6 +755,11 @@ function gets a body it writes nothing at all.
   function with registers that variables share, and made it once more
   with none shared. The code is right and its loops are slower; the
   refusal is a defect of the back end, and `<what>` is what to report.
+- Or with `; made the older way, with no picture of its frame: <what>`.
+  That is as right, and slower wherever the function goes. Where `<what>`
+  is that it takes too many steps, or how many bytes its frame would have,
+  the function is longer than what a body may take. Anything else is a
+  defect to report.
 
 With no profile, a body here is, byte for byte, the body `cigcompile
 build --stage c` makes of the same module. Bodies are all `bodies`
@@ -899,7 +909,7 @@ is weighed by that (decision 0010, "What pays"):
 
 Either command's answer depends on standard input and the arguments
 alone. Neither opens a file (`--versions` reads one, the executable
-itself, for its `image` line) and neither reads an environment variable
+itself, for its `image` line, where that isn't the file that was started) and neither reads an environment variable
 (`CIGCOMPILE_BODIES` is `cigcompile build`'s, and changes nothing
 here) and no clock, so the same input gives the same bytes on any
 machine. Nothing is written to standard output until the whole answer

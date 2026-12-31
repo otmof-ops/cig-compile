@@ -1,0 +1,23 @@
+# `fold` calls what it's handed, and a `map` or a `filter` in there calls `heavy` by its name. That one raises now and
+# then, or gives a text. Then the runtime makes a frame of each call around it, and finds the function of `f(all, x)` in
+# the register that this call has it in: a copy of `f`, which nobody but the runtime reads.
+
+pull deep(n) { if n < 1 { snuff 1 }; snuff deep(n - 1) + n }
+pull heavy(y) {
+  roll t = 0
+  for k in 0..3 { t += y }
+  if y % 7 == 6 { cough "no ${y}" }
+  if y % 5 == 4 { snuff "s${y}" }
+  snuff t + deep(y % 4)
+}
+pull fold(xs, first, f) { roll all = first; for x in xs { all = f(all, x) }; snuff all }
+
+pull by_map(xs) {
+  snuff fold(xs, [], pack(all, x) => all + [x, x + 1, x + 2].map(pack(y) => heavy(y)))
+}
+roll last = null
+for i in 0..60 {
+  try { last = by_map([i % 9, i % 5 + 1, i % 3]) } ashtray e { last = [e.kind, e.message] }
+  if i % 6 == 0 { exhale i, last }
+}
+exhale last
