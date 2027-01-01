@@ -32,6 +32,11 @@ project follows semantic versioning.
   nobody had kept its function, and the frame had another one: a wrong result, or `call depth
   exceeded 4000`. It was so on `main` since decision 0044, and in no release. Of 153 small programs of
   this shape 77 went wrong, and none does now.
+- **A build from a profile of runs that came to a part of the script** (`DIFF_PROFILE=part`): the
+  recorded profile without a third of its sites. In the suite a script's runs come to all that the
+  next one does. With other data the next run goes where none has been, and there a build goes by the
+  text beside code that goes by what the runs met. Pull requests and the nights have it now.
+  (Internal.)
 - **What a register had goes when it gets something else, also where that's seldom.** In
   `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
   came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
@@ -43,7 +48,7 @@ project follows semantic versioning.
   behind it. A count that is worked out came after the list, which had room for one, and was made a
   second time for the others. cig works such a count out first now, where the one item is a
   constant, and machine code takes the count from wherever it is. A loop that makes rows of a
-  computed length takes 0.77 of its cycles, and Storage of Are We Fast Yet 0.94.
+  computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
 - **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
   decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
   a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was

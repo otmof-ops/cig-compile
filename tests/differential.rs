@@ -92,6 +92,10 @@
 //! everything left out is the stage b program again and is not made;
 //! the scripts with a build that left something out and kept something
 //! have a floor (`some`).
+//! `part` is the recorded profile without a third of its sites, as if no
+//! run had come to those instructions ([`profiled::of_a_part`]). There a
+//! build goes by what the text says, or by nothing, and everywhere else by
+//! what the runs met. The two meet in every script.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -687,6 +691,9 @@ struct Profiled {
     some_left: usize,
     some_mixed: usize,
     some_builds: usize,
+    /// The scripts whose build from a profile without a third of its sites
+    /// (`DIFF_PROFILE=part`) is not the recorded profile's.
+    of_a_part: usize,
 }
 
 impl Profiled {
@@ -694,6 +701,7 @@ impl Profiled {
         self.some_left += later.some_left;
         self.some_mixed += later.some_mixed;
         self.some_builds += later.some_builds;
+        self.of_a_part += later.of_a_part;
         self.marks += later.marks;
         self.marked_builds += later.marked_builds;
         self.marked += later.marked;
@@ -1691,6 +1699,19 @@ fn suite() {
                 tally.profiled_own.some_mixed,
                 profile_floors.some,
                 tally.profiled_own.some_builds
+            );
+        }
+    }
+    if from_profiles.contains(&profiled::Side::Part) {
+        println!(
+            "  from a profile without a third of its sites: {} scripts whose build is not the recorded profile's",
+            tally.profiled.of_a_part
+        );
+        // One script at the least, so that a side that leaves nothing out does not pass for a run.
+        if profiles_floored && tally.profiled_own.of_a_part == 0 {
+            tally.failed.push(
+                "no script of the suite's own had a build changed by what its profile is without (DIFF_PROFILE=part)"
+                    .to_string(),
             );
         }
     }
@@ -3582,6 +3603,10 @@ fn the_builds_from_a_profile(
         let lying;
         let (from, section) = match side {
             profiled::Side::Seen => (&seen, truthful(&mut from_seen)?),
+            profiled::Side::Part => {
+                lying = profiled::of_a_part(&seen, profiled::seed_of(&case.script));
+                (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
+            }
             _ => {
                 lying = profiled::lying(&seen, &parsed);
                 (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
@@ -3597,6 +3622,9 @@ fn the_builds_from_a_profile(
                 counts.in_place_by_plan = calls(cig_native::Rule::Loops);
                 counts.with_calls = usize::from(counts.in_place > 0);
                 counts.with_calls_by_plan = usize::from(counts.in_place_by_plan > 0);
+            }
+            profiled::Side::Part => {
+                counts.of_a_part += usize::from(section != truthful(&mut from_seen)?);
             }
             _ => counts.lied += changed,
         }
