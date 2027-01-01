@@ -63,6 +63,7 @@ walk/a-key-is-known-where-ways-meet	41461	41461	0
 walk/a-key-more-and-a-loop	458148	458561	0
 walk/a-key-that-is-not-there	3778	3778	0
 walk/a-large-map-is-true	1382	1382	0
+walk/a-list-as-long-as-it-is-to-be	19641	19641	0
 walk/a-list-ends-before-its-loop	36693	37595	0
 walk/a-list-from-data-with-two-holders	36	36	0
 walk/a-list-or-a-map	391	391	0
@@ -78,6 +79,7 @@ walk/a-map-has-its-own-len-in-a-try	99204	99524	11
 walk/a-map-with-keys-and-fields	10456	10456	0
 walk/a-method-of-both	1698	1698	0
 walk/a-method-of-its-own	44	44	0
+walk/a-method-that-calls-itself	353	353	0
 walk/a-new-key-and-the-old-places	400	400	0
 walk/a-new-key-aside	449	449	0
 walk/a-number-in-a-field	91353	89348	0
@@ -92,6 +94,7 @@ walk/a-try-in-each-turn	97838	87745	0
 walk/a-turn-ends-behind-a-catch	64	64	0
 walk/a-value-that-moves	4676	4676	1
 walk/a-value-too-large-is-an-error	293570	293652	0
+walk/a-walk-in-a-function-that-was-handed	38799	38799	0
 walk/a-way-aside-gives-it-back	1397	1397	0
 walk/a-way-that-knows-the-answer	1272	1272	0
 walk/an-item-from-the-end	42657	42657	5
@@ -115,6 +118,7 @@ walk/one-character-of-a-text	26191	26191	0
 walk/one-large-list-around-a-loop	3653	3653	0
 walk/one-large-list-by-an-object	3040	3040	0
 walk/one-large-list-from-turn-to-turn	3050	3050	0
+walk/one-large-list-now-and-then	6555	6555	0
 walk/one-list-two-names	1230	1230	0
 walk/one-map-two-names	800	800	0
 walk/one-thing-so-many-times	120810	120815	0

@@ -29,6 +29,8 @@ impl Walk<'_> {
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
         let waits = reg.has_something();
+        // What it had may lie there though not every way has brought it so.
+        let is_late = waits || reg.owns && reg.is_lent();
         *reg = Reg {
             what,
             null_of: None,
@@ -39,6 +41,7 @@ impl Walk<'_> {
             from: None,
             older,
             waits,
+            is_late,
             counted: false,
             is_new: false,
         };
@@ -409,6 +412,7 @@ impl Walk<'_> {
             from: None,
             older: was.lies(),
             waits: was.has_something(),
+            is_late: false,
             counted: true,
             is_new: false,
         };

@@ -52,6 +52,15 @@ const _: () = assert!(MOST <= cigscript::shape::RECORD && MOST <= block::OWN);
 /// many items.
 const AT_ONCE: usize = 1024;
 
+/// How much room a new list or map gets.
+#[derive(Clone, Copy)]
+enum Room {
+    /// For so many.
+    Of(usize),
+    /// For as many as this int says, where that's from one to [`AT_ONCE`], and for one elsewhere.
+    Says(Value),
+}
+
 /// The blocks of texts are so many bytes long, or a multiple of that
 /// ([`cig_native::text`]).
 const APART: i64 = 16;
@@ -260,7 +269,8 @@ impl Walk<'_> {
 
         b.switch_to_block(makes);
         let room = parts.len() + self.fields_to_come(d, &names);
-        let block = self.filled(b, next, (value::MAP, room.min(MOST)), (&of, &parts));
+        let room = Room::Of(room.min(MOST));
+        let block = self.filled(b, next, (value::MAP, room), (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
         b.ins().store(shape, block, SHAPE);
         b.def_var(made, block);
@@ -357,19 +367,34 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// How many items the list that `d` makes gets room for: the `n` it has, or as many as
-    /// it has behind the next two instructions, where these say how often it is repeated.
-    fn room_for(&self, d: &DecodedInstr, n: usize) -> usize {
-        let behind = |d: &DecodedInstr| {
-            let next = self.g.code.get((d.pc + d.width) as usize);
-            next.copied().flatten()
+    /// The room for the list that `d` makes: for the `n` items it has, or for as many as it has
+    /// behind a `repeat` right after it, where it's known by now how often. That lies in its
+    /// register already, or the one instruction in between puts it there.
+    fn room_for(&self, d: &DecodedInstr, n: usize) -> Room {
+        let at = |pc: u32| self.g.code.get(pc as usize).copied().flatten();
+        let is_it = |it: DecodedInstr| it.a == d.a && is_repeat(self.g.f, &it);
+        let Some(first) = at(d.pc + d.width) else {
+            return Room::Of(n);
         };
-        let times = behind(d).filter(|times| {
-            let is = |it: DecodedInstr| it.a == d.a && is_repeat(self.g.f, &it);
-            times.op == Op::LOADINT && times.a == d.a + 1 && behind(times).is_some_and(is)
-        });
-        let all = times.and_then(|times| usize::try_from(times.b_s).ok()?.checked_mul(n));
-        all.filter(|all| (n..=AT_ONCE).contains(all)).unwrap_or(n)
+        let puts = || first.a == d.a + 1 && at(first.pc + first.width).is_some_and(is_it);
+        let known = |times: i64| {
+            let all = usize::try_from(times).ok().and_then(|t| t.checked_mul(n));
+            Room::Of(all.filter(|all| (n..=AT_ONCE).contains(all)).unwrap_or(n))
+        };
+        let times = match first.op {
+            _ if is_it(first) => self.picture.regs[d.a as usize + 1].what,
+            Op::LOADINT if puts() => return known(i64::from(first.b_s)),
+            Op::MOV if puts() => self.picture.regs[first.b_u as usize].what,
+            _ => return Room::Of(n),
+        };
+        match times {
+            What::Int(times) => match self.constants.get(&times.index()) {
+                Some(times) => known(*times),
+                None if n == 1 => Room::Says(times),
+                None => Room::Of(n),
+            },
+            _ => Room::Of(n),
+        }
     }
 
     /// `callm A, "repeat", 1` of a list that only `R(A)` holds, as the one is that
@@ -422,10 +447,10 @@ impl Walk<'_> {
     }
 
     /// The list at `block` was made a moment ago with so much room, and these are its items.
-    fn knows_the_list(&mut self, b: &mut Builder, block: Value, parts: &[What], room: usize) {
-        let items = match room <= block::OWN {
-            true => b.ins().iadd_imm_s(block, i64::from(VALUES)),
-            false => b.ins().load(ADDRESS, block, LIST_ITEMS),
+    fn knows_the_list(&mut self, b: &mut Builder, block: Value, parts: &[What], room: Room) {
+        let items = match room {
+            Room::Of(..=block::OWN) => b.ins().iadd_imm_s(block, i64::from(VALUES)),
+            _ => b.ins().load(ADDRESS, block, LIST_ITEMS),
         };
         let len = self.int(b, parts.len() as i64);
         self.picture.lists.push(List { block, items, len });
@@ -458,7 +483,7 @@ impl Walk<'_> {
         let block = self.helper(b, by, self.made_sig, &[given]);
         self.gets(b, d.pc + d.width, d.a, What::Block(tag, block), kind);
         if tag == value::LIST {
-            self.knows_the_list(b, block, &[], room);
+            self.knows_the_list(b, block, &[], Room::Of(room));
         } else {
             let first = b.ins().iadd_imm_s(block, i64::from(VALUES));
             let word = self.word_of(b, block);
@@ -522,7 +547,7 @@ impl Walk<'_> {
         &mut self,
         b: &mut Builder,
         next: u32,
-        (tag, room): (u8, usize),
+        (tag, room): (u8, Room),
         (of, parts): (&[Operand], &[What]),
     ) -> Value {
         // An entry of a map is a value, as an item of a list is.
@@ -534,15 +559,26 @@ impl Walk<'_> {
             };
             self.holds_too(b, next, r, *what);
         }
-        let given = b.ins().iconst(types::I32, room as i64);
+        let given = match room {
+            Room::Of(room) => b.ins().iconst(types::I32, room as i64),
+            Room::Says(times) => {
+                let less = b.ins().iadd_imm_s(times, -1);
+                let is = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedLessThan, less, AT_ONCE as i64);
+                let one = self.int(b, 1);
+                let room = b.ins().select(is, times, one);
+                b.ins().ireduce(types::I32, room)
+            }
+        };
         let by = match tag {
             value::MAP => HLP_NEW_MAP,
             _ => HLP_NEW_LIST,
         };
         let block = self.helper(b, by, self.made_sig, &[given]);
-        let (items, first) = match room <= block::OWN {
-            true => (block, VALUES),
-            false => (b.ins().load(ADDRESS, block, LIST_ITEMS), 0),
+        let (items, first) = match room {
+            Room::Of(..=block::OWN) => (block, VALUES),
+            _ => (b.ins().load(ADDRESS, block, LIST_ITEMS), 0),
         };
         for (n, what) in (0..).zip(parts) {
             self.put(b, *what, items, first + n * value::SIZE as i32);
