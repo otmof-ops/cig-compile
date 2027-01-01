@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a register had goes when it gets something else, also where that's seldom.** In
+  `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
+  came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
+  for the next one that does. So a program that cuts a long list now and then had it twice. Now only
+  what every turn writes waits for the next turn. What it costs is 1.0002 of the instructions, in
+  the mean of twelve programs.
 - **`[0].repeat(n)` makes one list, whatever `n` is** (otmof-ops/cig-script#388). Machine code asks for
   the literal's list with room for all that it's to have, and did so where the number stood right
   behind it. A count that is worked out came after the list, which had room for one, and was made a

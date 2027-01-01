@@ -2138,6 +2138,20 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
 /// The case of a random program: its seed and its statements.
 type MakeCase = fn(u64, &[String]) -> Case;
 
+/// How many steps a random program has. Nobody knows of one whether it ends, and one whose loops make
+/// longer what they go over ends in hours. With the ten million steps that any script has, such a
+/// one was still running on the tree-walker when its three minutes were over, and the job had
+/// half an hour less for the others.
+const RANDOM_STEPS: &str = "1000000";
+
+/// The case that `case_of` makes of a program, with [`RANDOM_STEPS`].
+fn random_program(case_of: MakeCase, seed: u64, stmts: &[String]) -> Case {
+    let mut case = case_of(seed, stmts);
+    let steps = case.env.entry("CIG_MAX_STEPS".to_string());
+    steps.or_insert_with(|| RANDOM_STEPS.to_string());
+    case
+}
+
 /// One random program, `stmts`, of a family (what the log calls it, and how
 /// a program of it is a case, which names it too). One that differs is
 /// shrunk to the fewest statements that still differ.
@@ -2150,7 +2164,7 @@ fn run_random(
     (what, case_of): (&str, MakeCase),
     tally: &mut Tally,
 ) {
-    let case = case_of(seed, &stmts);
+    let case = random_program(case_of, seed, &stmts);
     if !case.script.contains(filter) {
         return;
     }
@@ -3775,7 +3789,12 @@ fn shrink(
         let mut candidate = stmts.clone();
         candidate.remove(k);
         let mut t = tally.beside();
-        run_case(tools, src, &case_of(seed, &candidate), &mut t);
+        run_case(
+            tools,
+            src,
+            &random_program(case_of, seed, &candidate),
+            &mut t,
+        );
         if !t.failed.is_empty() {
             stmts = candidate;
         }

@@ -108,6 +108,10 @@ impl Walk<'_> {
         };
         let mut empty: BTreeSet<u32> = BTreeSet::new();
         let counts = turns.then(|| self.counted_by(pc)).flatten();
+        let every = match turns {
+            true => self.written_in_every_turn(pc),
+            false => Vec::new(),
+        };
         for r in 0..self.picture.regs.len() as u32 {
             if self.is_shared(r) {
                 regs.push((Reg::found(Kinds::ANY), Kept::Frame));
@@ -285,6 +289,10 @@ impl Walk<'_> {
             // A turn may leave there what it has put into the register, of whatever kind that
             // is if nobody knows.
             let put_there = is_written && (written == Kinds::default() || may_own(written));
+            let is_late = match turns {
+                true => put_there && every.get(r as usize) == Some(&true),
+                false => all().all(|reg| reg.is_late),
+            };
             let mut reg = Reg {
                 what,
                 null_of: None,
@@ -296,13 +304,14 @@ impl Walk<'_> {
                 from: None,
                 older: None,
                 waits: !stored && owns && (put_there || all().any(|reg| reg.has_something())),
+                is_late: !stored && owns && is_late,
                 counted: false,
                 is_new: all().all(|reg| reg.is_new),
             };
             let read = Some(reg).filter(|reg| reg.what.may_own());
             if owns && !stored && can_be_empty(self, r, read) {
                 empty.insert(r);
-                (reg.owns, reg.waits) = (false, false);
+                (reg.owns, reg.waits, reg.is_late) = (false, false, false);
                 // Its own place lends it on none of the ways. So it's lent for good on all.
                 if by == By::Place(r) {
                     reg.by = By::Always;
@@ -923,6 +932,7 @@ impl Walk<'_> {
                             by: By::Nobody,
                             from: None,
                             waits: false,
+                            is_late: false,
                             ..want
                         };
                         regs[r as usize].0 = home;
@@ -1202,6 +1212,49 @@ impl Walk<'_> {
             }
         }
         at
+    }
+
+    /// The registers that every turn of the loop at `head` writes, whichever way it goes, by
+    /// their numbers.
+    fn written_in_every_turn(&self, head: u32) -> Vec<bool> {
+        let none = vec![false; self.g.flow.reg_count as usize];
+        let own = head..self.loop_end(head);
+        // What every way to an instruction has written. All of them lead down the code, but for the
+        // ones of loops in there: what those bring, the way into them had as well.
+        let mut before = BTreeMap::from([(head, none.clone())]);
+        let mut every: Option<Vec<bool>> = None;
+        let both = |all: &mut Vec<bool>, more: &[bool]| {
+            let each = all.iter_mut().zip(more);
+            each.for_each(|(all, more)| *all &= *more);
+        };
+        for d in self.turn(head) {
+            let Some(written) = before.remove(&d.pc) else {
+                continue;
+            };
+            let above = typed::writes(d).above.unwrap_or(u32::MAX);
+            for to in self.g.flow.succs.get(&d.pc).into_iter().flatten() {
+                let mut written = written.clone();
+                let on_way = typed::written_on(d, *to).into_iter();
+                for r in on_way.chain(above..self.g.flow.reg_count) {
+                    if let Some(is) = written.get_mut(r as usize) {
+                        *is = true;
+                    }
+                }
+                let there = match *to == head {
+                    true => every.as_mut(),
+                    false => before.get_mut(to),
+                };
+                match there {
+                    Some(there) => both(there, &written),
+                    None if *to == head => every = Some(written),
+                    None if own.contains(to) && *to > d.pc => {
+                        before.insert(*to, written);
+                    }
+                    None => {}
+                }
+            }
+        }
+        every.unwrap_or(none)
     }
 
     /// Whether no turn of the loop at `head` goes past the instruction at `pc`.
@@ -1658,11 +1711,15 @@ impl Walk<'_> {
             let regs = (0u32..).zip(&head.regs).zip(&self.picture.regs);
             //
             // So does what waits behind a value that is read there, unless the head knows of
-            // it: nobody would let go of it before the next turn calls something.
+            // it: nobody would let go of it before the next turn calls something. And what is
+            // late goes, if the other ways bring nothing of the kind ([`Reg::is_late`]).
             let known = regs.filter(|((r, (want, _)), now)| {
                 let its = match want.what {
                     What::Dead => now.owns && !now.is_left() && !head.anew.contains(r),
-                    _ => now.owns && !now.stored && now.waits && !want.waits,
+                    _ => {
+                        let is_there = now.waits && !want.waits || now.is_late && !want.is_late;
+                        now.owns && !now.stored && is_there
+                    }
                 };
                 its && !self.lends(&self.picture, pc, *r, &[])
             });

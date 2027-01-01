@@ -179,6 +179,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/one-large-list-around-a-loop"
     "walk/one-large-list-by-an-object"
     "walk/one-large-list-from-turn-to-turn"
+    "walk/one-large-list-now-and-then"
     "walk/one-list-two-names"
     "walk/one-map-two-names"
     "walk/one-thing-so-many-times"
