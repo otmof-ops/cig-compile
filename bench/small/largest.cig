@@ -1,0 +1,4 @@
+# The largest of three numbers.
+roll s = 0
+for turn in 0..8000000 { s += [turn % 7, 3, turn % 5].max() }
+exhale s

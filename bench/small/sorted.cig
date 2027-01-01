@@ -1,0 +1,4 @@
+# The least of four numbers, by putting them in order.
+roll s = 0
+for turn in 0..3000000 { s += [turn % 7, 3, turn % 5, 1].sort()[0] }
+exhale s

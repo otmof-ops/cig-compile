@@ -144,8 +144,12 @@ impl Walk<'_> {
     /// that audits the one at `block` is held to it.
     pub(super) fn nobody_borrows(&mut self, b: &mut Builder, block: Value) {
         if self.g.audits {
+            // In a list of numbers or bools the word rests far below zero ([`block::FLAT`]).
             let busy = b.ins().load(types::I32, block, BUSY);
-            let is = b.ins().icmp_imm_s(IntCC::NotEqual, busy, 0);
+            let rests =
+                [0, block::FLAT].map(|at| b.ins().icmp_imm_s(IntCC::Equal, busy, i64::from(at)));
+            let rests = b.ins().bor(rests[0], rests[1]);
+            let is = b.ins().bxor_imm_s(rests, 1);
             self.is_so(b, is);
         }
     }

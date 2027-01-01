@@ -734,7 +734,7 @@ impl Walk<'_> {
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             What::Block(value::LIST, at) => {
-                let len = b.ins().load(types::I64, at, LIST_LEN);
+                let len = self.whole_length(b, at);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             // One that has no shape may keep its entries elsewhere, and then its block has no

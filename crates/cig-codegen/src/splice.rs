@@ -66,6 +66,22 @@
 //! function around, where nobody writes meanwhile, and the runtime makes the value from the
 //! same registers if it goes on with the walk.
 //!
+//! ## A walk that a script writes itself
+//!
+//! `pull each(xs, f) { for x in xs { f(x) } }` has a loop and calls somebody, and what such a
+//! function takes is its calls. But whoever calls it mostly says whom it will call:
+//! `each(xs, pack(x) { .. })`. Then it goes in place with that function ([`Bares::given`]): its
+//! call through a value is one of a function that is known, by the argument that it had it in,
+//! and no question is asked. So it is where it hands the function on to another that does the
+//! same ([`Bare::takes`]).
+//!
+//! **A function that is made for such a call alone isn't made.** Its `closure` stands right in front
+//! of the call, and nobody but the calls in place would read the value. What it captured lies in the
+//! registers of the function around, where it's read and written like that one's own. The call has a
+//! row for it ([`Spliced::rows`]): where the bytecode goes on inside of the call, the runtime makes
+//! the value first, from the same registers, for the frame that has it as an argument. Whoever
+//! leaves between the `closure` and the call goes on at the `closure`.
+//!
 //! ## Which calls
 //!
 //! A frame of the function has to be its registers and nothing beside them,
@@ -103,6 +119,7 @@ use cigscript::cig_bytecode::module::{
 };
 use cigscript::cig_bytecode::opcode::{Fmt, Op, OperandKind};
 use cigscript::cig_bytecode::{Operand, Quiet};
+use cigscript::walks::Through;
 
 use crate::flow;
 use crate::live::{self, Live};
@@ -154,9 +171,9 @@ pub(crate) const DEEP: usize = 3;
 /// and the largest script there is had 8% more machine code than with this.
 const ASKED: u32 = 10;
 
-/// What is said of a function with a builtin's walk in it where it can't be made by its
-/// picture: it's made without.
-pub(crate) const NO_WALK: &str = "a builtin's walk is in it";
+/// What is said of a function with a builtin's walk in it, or with one of the script's own that
+/// leaves something out, where it can't be made by its picture: it's made without.
+pub(crate) const NO_WALK: &str = "a walk is in it";
 
 /// The registers the one function has at most.
 const REGISTERS: u32 = 1000;
@@ -183,15 +200,27 @@ pub(crate) enum Part {
     /// that is written here ([`Spliced::asks_for`]).
     Holds { filters: bool },
     /// A `newlist` with room for what comes of the walk over the list in register `of`: for as
-    /// many as that has, but for no more of a `filter` than a list has in its own block.
-    Makes { of: u32, filters: bool },
+    /// many as that has, but for no more of a `filter` than a list has in its own block. Or what
+    /// comes of it `is_a_copy` of that one.
+    Makes {
+        of: u32,
+        filters: bool,
+        is_a_copy: bool,
+    },
     /// The `iternext`. The item is the argument of function `func`.
     Next { func: u32 },
     /// An `appendlist` to the list that is made. There is room, but of a `filter` not always:
-    /// the function returns by the bytecode then.
-    Gives { filters: bool },
+    /// the function returns by the bytecode then. It stands in the function that the builtin calls. So it
+    /// says where the builtin itself is called, by the function that is in and the pc there. That's none
+    /// for a copy.
+    Gives {
+        filters: bool,
+        call: Option<(u32, u32)>,
+    },
     /// The `mov` of the list that was made to where the call leaves it.
-    Made,
+    Made { filters: bool },
+    /// The `mov` of a copy of the list to where the walk has it. The copy lies as the list does.
+    Copied,
     /// The `jmp` to what comes behind the call. Nobody reads the registers from `behind` on any
     /// more, and here a body can leave again: what they have goes.
     Ends { behind: u32 },
@@ -217,6 +246,12 @@ pub(crate) struct Bare {
     captures: bool,
     /// It may call a function of the script's.
     calls: bool,
+    /// One of those is a method that a map has.
+    calls_a_method: bool,
+    /// Where it calls one of its own arguments, or hands one on to a function that it calls, by
+    /// the pcs of these calls: `None` for the function that is called, or the number that the
+    /// argument has there, and the number it has here.
+    takes: BTreeMap<u32, Vec<Takes>>,
     /// It has a loop.
     turns: bool,
     arity: u32,
@@ -253,12 +288,130 @@ pub(crate) struct Bares<'m> {
     /// It is a profile of runs that says it, so each of these calls came. Else the program
     /// says whom a call would reach, and nobody how often it comes.
     is_counted: bool,
+    /// Whether `map` and `filter` are methods of lists alone in this program: no map in it has a
+    /// function under that name.
+    of_lists: [bool; 2],
     /// Whose variable each captured one of each function is: the function that
     /// has it, and its register there.
     variables: Vec<Vec<(u32, u32)>>,
     /// The calls of a list's `map` or `filter` that are given a function which is known, by the
     /// function the call is in and its pc.
     handed: BTreeMap<Place, Handed>,
+    /// The `callf`s that give a function which is known to one that calls it, by the function each
+    /// is in and its pc.
+    given: BTreeMap<Place, Vec<Given>>,
+}
+
+/// A function's own argument that it calls, or hands on to another function.
+#[derive(Clone, Copy)]
+struct Takes {
+    /// Which argument of the function that it calls gets it. None if it's the one that is called.
+    to: Option<u32>,
+    /// Which of its own it is.
+    own: u32,
+    /// The pc of the `mov` that puts it there.
+    mov: u32,
+}
+
+/// An argument of a call that is a function which is known, where the called function calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// Which argument.
+    p: u32,
+    pub(crate) func: u32,
+    /// The pc of its `closure`, where that is written in the call.
+    made: Option<u32>,
+}
+
+/// The same in the one function, for the call that has it.
+#[derive(Clone)]
+struct Handing {
+    p: u32,
+    func: u32,
+    /// Where it finds what it captured, if its `closure` is written in a call in place: in the
+    /// registers of the function around.
+    taken: Option<Vec<Taken>>,
+    /// Which of [`Splicer::lates`] it is.
+    late: Option<usize>,
+    /// The pc of the `mov` that hands it on, if the call around was handed it.
+    mov: Option<u32>,
+}
+
+/// A function that a call in place is handed and that isn't made, as long as nobody wants its value.
+struct Unmade {
+    /// Each call that has it in a register, counted from 1, and what puts it there: its `closure`,
+    /// and for each other the `mov` that hands it on, or that has it called.
+    rows: Vec<(u32, Placed)>,
+    /// The item that is its `closure`, and that one's operand and the places of all from there up to
+    /// the call, as they were.
+    closure: usize,
+    made: u32,
+    was: Vec<At>,
+    /// Somebody wants the value after all: a call of it that didn't go in place.
+    is_wanted: bool,
+}
+
+impl Unmade {
+    /// The `closure` that is one of `items` makes nothing, but for a null in its register. From there up
+    /// to item `end`, where the call is that it's for, whoever goes on with the bytecode goes on at
+    /// the `closure` and does all of it: other registers are copied there, and other functions made.
+    /// What it was.
+    fn leaves_out(items: &mut [Item], (closure, end): (usize, usize)) -> Option<(u32, Vec<At>)> {
+        let its = items.get_mut(closure)?;
+        let (made, own) = (its.b, its.at);
+        (its.op, its.b) = (Op::LOADNULL, 0);
+        let places = items.get_mut(closure..end)?.iter_mut().map(|item| {
+            let at = At { added: true, ..own };
+            std::mem::replace(&mut item.at, at)
+        });
+        Some((made, places.collect()))
+    }
+
+    /// As it was.
+    fn puts_back(&self, items: &mut [Item]) -> Option<()> {
+        let its = items.get_mut(self.closure)?;
+        (its.op, its.b) = (Op::CLOSURE, self.made);
+        for (item, at) in items.get_mut(self.closure..)?.iter_mut().zip(&self.was) {
+            item.at = *at;
+        }
+        Some(())
+    }
+}
+
+/// The registers that the copies among these items read of what was there before them. A variable that
+/// has a cell in the bytecode is read into a register of the call's first, and that one is copied to
+/// where the argument goes. So one may read what another has just put there.
+fn what_copies_read(items: &[Item]) -> Vec<u32> {
+    let (mut read, mut written) = (Vec::new(), BTreeSet::new());
+    for item in items {
+        if item.op == Op::MOV && !written.contains(&item.b) {
+            read.push(item.b);
+        }
+        written.insert(item.a);
+    }
+    read
+}
+
+/// The functions in each function, by their numbers in the VM's order: a function, and then those
+/// in it with what is in them.
+fn children(main: Option<&&BcFunction>, functions: usize) -> Vec<Vec<u32>> {
+    fn count(f: &BcFunction, at: &mut u32, out: &mut Vec<Vec<u32>>) {
+        let own = *at as usize;
+        *at += 1;
+        out.push(Vec::new());
+        for child in &f.children {
+            let next = *at;
+            if let Some(own) = out.get_mut(own) {
+                own.push(next);
+            }
+            count(child, at, out);
+        }
+    }
+    let mut children = Vec::with_capacity(functions);
+    if let Some(main) = main {
+        count(main, &mut 0, &mut children);
+    }
+    children
 }
 
 /// A function that is given to a list's `map` or `filter`.
@@ -277,24 +430,11 @@ struct Handed {
 
 /// The functions that such calls are given ([`Bares::handed`]): those that are written there,
 /// and those of a variable that has one for good. `variables` are [`Bares::variables`].
-fn handed(functions: &[&BcFunction], variables: &[Vec<(u32, u32)>]) -> BTreeMap<Place, Handed> {
-    // The VM's order: a function, and then those in it with what is in them.
-    fn count(f: &BcFunction, at: &mut u32, out: &mut Vec<Vec<u32>>) {
-        let own = *at as usize;
-        *at += 1;
-        out.push(Vec::new());
-        for child in &f.children {
-            let next = *at;
-            if let Some(own) = out.get_mut(own) {
-                own.push(next);
-            }
-            count(child, at, out);
-        }
-    }
-    let mut children = Vec::with_capacity(functions.len());
-    if let Some(main) = functions.first() {
-        count(main, &mut 0, &mut children);
-    }
+fn handed(
+    functions: &[&BcFunction],
+    variables: &[Vec<(u32, u32)>],
+    children: &[Vec<u32>],
+) -> BTreeMap<Place, Handed> {
     let filters = |f: &BcFunction, k: u32| match f.constants.get(k as usize) {
         Some(Constant::Str(name)) if name == "map" => Some(false),
         Some(Constant::Str(name)) if name == "filter" => Some(true),
@@ -302,7 +442,7 @@ fn handed(functions: &[&BcFunction], variables: &[Vec<(u32, u32)>]) -> BTreeMap<
     };
     let has_one = |f: &BcFunction| (0..f.constants.len() as u32).any(|k| filters(f, k).is_some());
     let mut out = BTreeMap::new();
-    for ((func, f), children_of) in (0u32..).zip(functions).zip(&children) {
+    for ((func, f), children_of) in (0u32..).zip(functions).zip(children) {
         // Most functions have none.
         let Some(code) = has_one(f).then(|| decode_table(&f.instrs).ok()).flatten() else {
             continue;
@@ -314,7 +454,7 @@ fn handed(functions: &[&BcFunction], variables: &[Vec<(u32, u32)>]) -> BTreeMap<
             let Some(filters) = filters(f, d.b_u).filter(|_| is_one) else {
                 continue;
             };
-            let known = match written_in(f, &code, &targets, d) {
+            let known = match written_in(f, &code, &targets, (d, d.a + 1)) {
                 Some((made, child)) => {
                     let of = children_of.get(child as usize);
                     of.map(|of| (*of, Some(made)))
@@ -322,7 +462,8 @@ fn handed(functions: &[&BcFunction], variables: &[Vec<(u32, u32)>]) -> BTreeMap<
                 None => {
                     let captured = variables.get(func as usize).map_or(&[][..], Vec::as_slice);
                     let is = argument_of(&code, d).and_then(|it| match it.op {
-                        Op::MOV => function_in(f, &code, children_of, (it.pc, it.b_u)),
+                        // (A question is asked in front of it.)
+                        Op::MOV => function_in(f, &code, children_of, (it.pc, it.b_u), None),
                         Op::GETUP => {
                             let (of, reg) = captured.get(it.b_u as usize).copied()?;
                             let its = children.get(of as usize)?;
@@ -347,6 +488,83 @@ fn handed(functions: &[&BcFunction], variables: &[Vec<(u32, u32)>]) -> BTreeMap<
     out
 }
 
+/// Whether the function of `it` calls its argument number `p`, by itself or by a function that it
+/// hands it on to: `at` finds that one.
+fn calls_its<'b>(
+    (bare, f): (&'b Bare, &'b BcFunction),
+    p: u32,
+    deep: usize,
+    at: &dyn Fn(u32) -> Option<(&'b Bare, &'b BcFunction)>,
+) -> bool {
+    bare.takes.iter().any(|(pc, takes)| {
+        takes.iter().filter(|its| its.own == p).any(|its| {
+            let Some(q) = its.to else {
+                return true;
+            };
+            let d = bare.code.get(*pc as usize).and_then(Option::as_ref);
+            let called = d.and_then(|d| f.callees.get(d.c as usize));
+            let called = called.filter(|_| deep > 0).and_then(|called| at(*called));
+            called.is_some_and(|called| calls_its(called, q, deep - 1, at))
+        })
+    })
+}
+
+/// The `callf`s that give a function to one that calls it, where it's known which one that is
+/// ([`Bares::given`]): the register has it on every way that leads to the call. `children` are the
+/// functions in each function.
+fn given(
+    functions: &[&BcFunction],
+    children: &[Vec<u32>],
+    bare: &[Option<Bare>],
+) -> BTreeMap<Place, Vec<Given>> {
+    let at = |func: u32| {
+        let bare = bare.get(func as usize)?.as_ref()?;
+        Some((bare, *functions.get(func as usize)?))
+    };
+    let mut out = BTreeMap::new();
+    for ((func, f), children_of) in (0u32..).zip(functions).zip(children) {
+        // Who makes no function has none to give, but for one that somebody made elsewhere.
+        if children_of.is_empty() {
+            continue;
+        }
+        let of = |callee: &u32| {
+            let its = at(*callee);
+            let arity = its.map_or(0, |(bare, _)| bare.arity);
+            let calls = |p: &u32| its.is_some_and(|its| calls_its(its, *p, DEEP, &at));
+            (0..arity).filter(calls).collect::<Vec<u32>>()
+        };
+        let calls: Vec<Vec<u32>> = f.callees.iter().map(of).collect();
+        if calls.iter().all(Vec::is_empty) {
+            continue;
+        }
+        let Ok((_, code)) = decode_table(&f.instrs) else {
+            continue;
+        };
+        let cells = code.iter().flatten().filter(|d| d.op == Op::CELLNEW);
+        let cells: BTreeSet<u32> = cells.map(|d| d.a).collect();
+        let targets = targets(f, &code);
+        for d in code.iter().flatten().filter(|d| d.op == Op::CALLF) {
+            let its = calls.get(d.c as usize).map_or(&[][..], Vec::as_slice);
+            let known = its.iter().filter_map(|p| {
+                let place = (d.pc, d.a + 1 + p);
+                if let Some((made, child)) = written_in(f, &code, &targets, (d, place.1)) {
+                    let func = *children_of.get(child as usize)?;
+                    let made = Some(made);
+                    return Some(Given { p: *p, func, made });
+                }
+                let func = function_in(f, &code, children_of, place, Some(&cells))?;
+                let made = None;
+                Some(Given { p: *p, func, made })
+            });
+            let known: Vec<Given> = known.collect();
+            if !known.is_empty() {
+                out.insert((func, d.pc), known);
+            }
+        }
+    }
+    out
+}
+
 /// The instruction that puts the argument of the method call `d` into its register, in front of
 /// the call. The list may be copied behind it.
 fn argument_of(code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Option<DecodedInstr> {
@@ -365,13 +583,23 @@ fn puts_into(d: &DecodedInstr, reg: u32) -> bool {
 /// The function that register `reg` of `f` has at `pc`, whichever way leads there: there is one
 /// instruction that it's from, a `closure`, or a copy of what one made. `children` are the
 /// functions in `f`, by their numbers.
+///
+/// With `cells`, those of `f`, that is so for certain, and nobody has to ask. In the register of a
+/// cell anybody may have put another function meanwhile. An error leads into a catch from the middle
+/// of its `try`, with whatever the registers had there, and none of [`flow::Flow::succs`] says so. And
+/// where a `finally` goes on that is one block for all who come into it, nobody can say here.
+/// Without `cells` it's the one that it most likely is, for whoever asks.
 fn function_in(
     f: &BcFunction,
     code: &[Option<DecodedInstr>],
     children: &[u32],
     (pc, reg): (u32, u32),
+    cells: Option<&BTreeSet<u32>>,
 ) -> Option<u32> {
     let flow = flow::flow(f).ok()?;
+    if cells.is_some() && flow.keeps_records() {
+        return None;
+    }
     let mut before: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (pc, ways) in &flow.succs {
         for to in ways {
@@ -381,11 +609,24 @@ fn function_in(
     let (mut pc, mut reg) = (pc, reg);
     // One copy of another and of another again: no script needs more.
     for _ in 0..4 {
+        if cells.is_some_and(|cells| cells.contains(&reg)) {
+            return None;
+        }
         let mut from = BTreeSet::new();
         let (mut seen, mut open) = (BTreeSet::from([pc]), vec![pc]);
         while let Some(at) = open.pop() {
             if at == 0 {
                 return None;
+            }
+            for (raised, caught) in into_a_catch(&flow, at).filter(|_| cells.is_some()) {
+                // The catch has the error itself in there.
+                if caught == reg {
+                    return None;
+                }
+                // What raises has written nothing.
+                if seen.insert(raised) {
+                    open.push(raised);
+                }
             }
             for way in before.get(&at).into_iter().flatten() {
                 let d = code.get(*way as usize)?.as_ref()?;
@@ -409,6 +650,33 @@ fn function_in(
     None
 }
 
+/// The pcs that an error leads from to `at`, if a catch begins there, or a `finally`, in a function
+/// that is quiet. Each with the register that gets the error.
+fn into_a_catch(flow: &flow::Flow, at: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+    let quiet = flow.quiet.as_ref();
+    let begins = flow.handler_entries.iter();
+    let begins = begins
+        .flat_map(|h| [h.handler_pc, h.finally_pc])
+        .any(|pc| pc == at);
+    let from = flow.pcs.iter().filter(move |_| begins);
+    from.filter_map(move |pc| {
+        let quiet = quiet?;
+        // (An `exit` runs a `finally`, and no catch.)
+        let mut takes = quiet
+            .at(*pc as usize)
+            .into_iter()
+            .chain(quiet.after_exit(*pc as usize));
+        takes.find_map(|takes| {
+            let h = flow.handler_entries.get(takes.handler as usize)?;
+            let lands = match takes.waits {
+                true => (h.finally_pc, RESERVED_U32),
+                false => (h.handler_pc, h.catch_reg),
+            };
+            (lands.0 == at).then_some((*pc, lands.1))
+        })
+    })
+}
+
 /// The function that register `reg` of `f` has whenever it has anything: it's written at one
 /// place alone, and gets one function there. `children` are the functions in `f`, by their
 /// numbers. (Whether it's there where somebody reads it is asked when the code runs.)
@@ -418,19 +686,20 @@ fn held_for_good(f: &BcFunction, children: &[u32], reg: u32) -> Option<u32> {
     let one = writes.next().filter(|_| reg >= u32::from(f.arity))?;
     match (one.op, writes.next()) {
         (Op::CLOSURE, None) => children.get(one.b_u as usize).copied(),
-        (Op::MOV, None) => function_in(f, &code, children, (one.pc, one.b_u)),
+        (Op::MOV, None) => function_in(f, &code, children, (one.pc, one.b_u), None),
         _ => None,
     }
 }
 
-/// The `closure` that makes the argument of the method call `d` of `f`, by its pc, and which
-/// of the functions in `f` it is of. There is one way from it to the call, on which other
-/// registers are copied, and none of them to a variable that the function captures.
+/// The `closure` that makes the argument in register `reg` of the call `d` of `f`, by its pc, and
+/// which of the functions in `f` it is of. There is one way from it to the call, on which other
+/// registers are copied, and none of them to a variable that the function captures, and other
+/// functions made.
 fn written_in(
     f: &BcFunction,
     code: &[Option<DecodedInstr>],
     targets: &BTreeSet<u32>,
-    d: &DecodedInstr,
+    (d, reg): (&DecodedInstr, u32),
 ) -> Option<(u32, u32)> {
     let mut after = d.pc;
     let mut written = BTreeSet::new();
@@ -439,8 +708,8 @@ fn written_in(
             return None;
         }
         match it.op {
-            Op::MOV if it.a != d.a + 1 => written.insert(it.a),
-            Op::CLOSURE if it.a == d.a + 1 => {
+            Op::MOV | Op::CLOSURE if it.a != reg => written.insert(it.a),
+            Op::CLOSURE => {
                 let of = f.children.get(it.b_u as usize)?;
                 let own = |up: &UpvalDesc| up.kind == UpvalKind::ParentLocal;
                 let mut taken = of.upvalues.iter().filter(|up| own(up));
@@ -491,7 +760,8 @@ impl<'m> Bares<'m> {
         let mut targets: BTreeMap<Place, Vec<u32>> = seen.collect();
         let through = targets.values().flatten();
         let variables = functions.first().map_or(Vec::new(), |main| variables(main));
-        let mut handed = handed(functions, &variables);
+        let children = children(functions.first(), functions.len());
+        let mut handed = handed(functions, &variables, &children);
         let written = handed.values().map(|of| &of.func);
         let named = functions.iter().flat_map(|f| &f.callees);
         let named: BTreeSet<u32> = named.chain(through).chain(written).copied().collect();
@@ -501,7 +771,14 @@ impl<'m> Bares<'m> {
                 true => Bare::of(f),
                 false => None,
             });
-        let bare: Vec<Option<Bare>> = bare.collect();
+        let mut bare: Vec<Option<Bare>> = bare.collect();
+        let given = given(functions, &children, &bare);
+        for of in given.values().flatten() {
+            let its = functions.get(of.func as usize);
+            if let (Some(none @ None), Some(f)) = (bare.get_mut(of.func as usize), its) {
+                *none = Bare::of(f);
+            }
+        }
         let numbered = (0u32..).zip(functions);
         let has_form = |func: u32| bare.get(func as usize).is_some_and(Option::is_some);
         let short = numbered.map(|(func, f)| match has_form(func) {
@@ -521,13 +798,9 @@ impl<'m> Bares<'m> {
             targets.truncate(MOST_TARGETS);
         }
         targets.retain(|_, targets| !targets.is_empty());
-        // One that writes to a variable it captured has it in a cell, and that is in the
-        // function's value, if there is one.
         handed.retain(|_, of| {
             let bare = bare.get(of.func as usize).and_then(Option::as_ref);
-            let writes = |bare: &Bare| bare.code.iter().flatten().any(|d| d.op == Op::SETUP);
-            let bare = bare.filter(|bare| bare.size <= HANDED);
-            bare.is_some_and(|bare| bare.arity == 1 && (of.made.is_none() || !writes(bare)))
+            bare.is_some_and(|bare| bare.arity == 1 && bare.size <= HANDED)
         });
         if !handed.is_empty() {
             let these = handed.values().map(|of| of.func);
@@ -539,12 +812,26 @@ impl<'m> Bares<'m> {
         Bares {
             bare,
             handed,
+            given,
             short,
             variables,
             functions: functions.to_vec(),
             targets,
             is_counted: true,
+            of_lists: [false; 2],
         }
+    }
+
+    /// With what is known of the builtins that walk a list: `of_lists` says of each name whether nothing but a
+    /// list has a method under it in this program.
+    pub(crate) fn whose_walks(mut self, of_lists: impl Fn(&str) -> bool) -> Bares<'m> {
+        self.of_lists = ["map", "filter"].map(of_lists);
+        self
+    }
+
+    /// Whether nothing but a list has a `filter`, or a `map` ([`Bares::whose_walks`]).
+    fn only_lists_walk(&self, filters: bool) -> bool {
+        self.of_lists[usize::from(filters)]
     }
 
     /// The same where no run was counted: it's the program that says whom a call reaches.
@@ -578,6 +865,94 @@ impl<'m> Bares<'m> {
     pub(crate) fn walks(&self, func: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
         let each = self.handed.range((func, 0)..=(func, u32::MAX));
         each.map(|((_, pc), of)| (*pc, of.func))
+    }
+
+    /// The calls of function `func` that give a function to one that calls it, by their pcs: each
+    /// with the function that is called, and those that it's given. Those alone that can go in
+    /// place with what they are given.
+    pub(crate) fn walks_of_its_own(&self, func: u32) -> impl Iterator<Item = (u32, u32, &[Given])> {
+        let each = self.given.range((func, 0)..=(func, u32::MAX));
+        each.filter_map(move |((_, pc), given)| {
+            let f = self.function(func)?;
+            let d = cigscript::cig_bytecode::instr::decode(&f.instrs, *pc).ok()?;
+            let called = *f.callees.get(d.c as usize)?;
+            let can_be = called != func && self.calls_those_alone(called, given, DEEP);
+            can_be.then_some((*pc, called, given.as_slice()))
+        })
+    }
+
+    /// The registers of the loop that the `iterprep` at `pc` of `func` begins, if it may walk its
+    /// list itself where these registers hold these functions ([`crate::walked::with`]).
+    pub(crate) fn begins_with(&self, at: Place, hold: &BTreeMap<u32, u32>) -> Option<Vec<Through>> {
+        crate::walked::with(&self.functions, at, hold)
+    }
+
+    /// Whether function `func` does nothing with its argument number `p` but to call it, or to hand
+    /// it on to a function that does nothing else with it. So nobody needs a value of it.
+    fn only_calls_it(&self, func: u32, p: u32, deep: usize) -> bool {
+        let Some((bare, f)) = self.at(func).zip(self.function(func)) else {
+            return false;
+        };
+        let takes = bare.takes.iter().flat_map(|(pc, takes)| {
+            let of_it = takes.iter().filter(|it| it.own == p);
+            of_it.map(move |it| (*pc, it.to))
+        });
+        let takes: Vec<(u32, Option<u32>)> = takes.collect();
+        let reads = bare.code.iter().flatten();
+        let reads = reads.filter(|d| typed::reads(d, f).contains(&p));
+        // Each `mov` of it is in front of one of those calls.
+        let is_theirs = reads.clone().all(|d| d.op == Op::MOV) && reads.count() == takes.len();
+        is_theirs
+            && takes.iter().all(|(pc, q)| {
+                let Some(q) = *q else {
+                    return true;
+                };
+                let d = bare.code.get(*pc as usize).and_then(Option::as_ref);
+                let called = d.and_then(|d| f.callees.get(d.c as usize));
+                called.is_some_and(|called| deep > 0 && self.only_calls_it(*called, q, deep - 1))
+            })
+    }
+
+    /// Whether every call that function `func` makes, where it's `given` these, is of one of them,
+    /// or of a function that calls nobody or does the same with what it's handed on. Each can go
+    /// in place, and is called with as many arguments as it takes.
+    fn calls_those_alone(&self, func: u32, given: &[Given], deep: usize) -> bool {
+        let Some((bare, f)) = self.at(func).zip(self.function(func)) else {
+            return false;
+        };
+        if !bare.calls {
+            return true;
+        }
+        if bare.calls_a_method || deep == 0 {
+            return false;
+        }
+        let of = |p: u32| given.iter().find(|of| of.p == p);
+        let calls = bare.code.iter().flatten();
+        let mut calls = calls.filter(|d| matches!(d.op, Op::CALL | Op::CALLF));
+        calls.all(|d| {
+            let takes = bare.takes.get(&d.pc).map_or(&[][..], Vec::as_slice);
+            if d.op == Op::CALL {
+                let its = takes.iter().find_map(|its| of(its.own));
+                let its = its.and_then(|of| self.at(of.func)).filter(|_| d.c == 0);
+                // (One with a loop that calls others would stay a call in there, and then
+                // nothing is gained by the walk around it.)
+                return its.is_some_and(|its| its.arity == d.b_u && !(its.turns && its.calls));
+            }
+            let handed_on = takes.iter().filter_map(|its| {
+                let func = of(its.own)?.func;
+                let made = None;
+                Some(Given {
+                    p: its.to?,
+                    func,
+                    made,
+                })
+            });
+            let handed_on: Vec<Given> = handed_on.collect();
+            let called = f.callees.get(d.c as usize);
+            called.is_some_and(|called| {
+                *called != func && self.calls_those_alone(*called, &handed_on, deep - 1)
+            })
+        })
     }
 
     /// The calls through a value of function `func` that are written for some
@@ -704,6 +1079,7 @@ impl Bare {
         let live = live::live(f, &flow);
         let past = u32::from(f.arity)..f.reg_count;
         let nulls = past.filter(|r| live.before(0, *r)).collect();
+        let method = |d: &DecodedInstr| flow.method(f, d).is_some();
         let lendable = (0..u32::from(f.arity)).map(|p| is_lendable(f, &code, p));
         Some(Bare {
             size,
@@ -714,6 +1090,8 @@ impl Bare {
             lendable: lendable.collect(),
             captures: !f.upvalues.is_empty(),
             calls: code.iter().flatten().any(|d| calls_another(f, &flow, d)),
+            calls_a_method: code.iter().flatten().any(method),
+            takes: takes(f, &code),
             turns,
             arity: u32::from(f.arity),
             code,
@@ -855,6 +1233,46 @@ fn calls_another(f: &BcFunction, flow: &flow::Flow, d: &DecodedInstr) -> bool {
     matches!(d.op, Op::CALLF | Op::CALL) || flow.method(f, d).is_some()
 }
 
+/// Where `f` calls one of its arguments, or hands one on ([`Bare::takes`]). An argument that it
+/// writes over is none of them, and the register of the call has it from a `mov` in front of that,
+/// with one way from there to the call.
+fn takes(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeMap<u32, Vec<Takes>> {
+    let is_call = |d: &&DecodedInstr| matches!(d.op, Op::CALL | Op::CALLF);
+    if f.arity == 0 || !code.iter().flatten().any(|d| is_call(&d)) {
+        return BTreeMap::new();
+    }
+    let targets = targets(f, code);
+    let is_caught_in = |p: u32| f.handlers.iter().any(|h| h.catch_reg == p);
+    let is_kept = |p: u32| !is_caught_in(p) && !code.iter().flatten().any(|d| puts_into(d, p));
+    let from = |d: &DecodedInstr, reg: u32| {
+        let mut after = d.pc;
+        for it in code.get(..d.pc as usize)?.iter().rev().flatten() {
+            if targets.contains(&after) {
+                return None;
+            }
+            if puts_into(it, reg) {
+                let is_one = it.op == Op::MOV && it.b_u < u32::from(f.arity);
+                return (is_one && is_kept(it.b_u)).then_some((it.b_u, it.pc));
+            }
+            after = it.pc;
+        }
+        None
+    };
+    let of = |d: &DecodedInstr| -> Vec<Takes> {
+        let one = |to: Option<u32>| {
+            let (own, mov) = from(d, to.map_or(d.a, |q| d.a + 1 + q))?;
+            Some(Takes { to, own, mov })
+        };
+        match d.op {
+            Op::CALL => one(None).into_iter().collect(),
+            _ => (0..d.b_u).filter_map(|q| one(Some(q))).collect(),
+        }
+    };
+    let calls = code.iter().flatten().filter(is_call);
+    let each = calls.map(|d| (d.pc, of(d)));
+    each.filter(|(_, of)| !of.is_empty()).collect()
+}
+
 /// Whether a closure of `child` takes what it captures from the registers of
 /// the function that makes it: the runtime can make it in a call's place then,
 /// where that function's own closure is nobody's to name.
@@ -953,6 +1371,21 @@ pub(crate) struct Call {
     children: u32,
 }
 
+/// Who makes a call in place. That says which registers of the one function lie between those of the
+/// function around and those of the one that is called, and whose they are.
+enum By {
+    /// The `callf`, or the `call`.
+    Itself,
+    /// A builtin, for each item of the list that it walks.
+    ABuiltin(Walked),
+}
+
+impl Call {
+    fn by(&self) -> By {
+        self.walk.map_or(By::Itself, By::ABuiltin)
+    }
+}
+
 /// The walk of a builtin that is in place.
 #[derive(Clone, Copy, Debug)]
 struct Walked {
@@ -965,6 +1398,8 @@ struct Walked {
     next: Place,
     /// It is `filter`, and else `map`.
     filters: bool,
+    /// Where it's called ([`Part::Gives`]).
+    call: (u32, u32),
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -977,6 +1412,22 @@ pub(crate) struct Spliced {
     regs: u32,
     /// The calls in place, each after the one it is inside of.
     pub(crate) calls: Vec<Call>,
+    /// The functions that they are handed, or are of, and that aren't made: by the call that has one
+    /// in a register, and the instruction that puts it there ([`Unmade::rows`]).
+    late: Vec<(u32, Placed)>,
+    /// The function's own variables that have a cell in the bytecode for the sake of such functions
+    /// alone: each has none here, and lies in its register by itself. By the register, the pc of the
+    /// first instruction that gives it one ([`Splicer::alone`]).
+    alone: BTreeMap<u32, u32>,
+    /// Where nobody comes in ([`Splicer::half_way`]).
+    half_way: BTreeMap<u32, u32>,
+    /// The function itself, by its number.
+    func: u32,
+    /// The pcs of the `closure`s that would share such a variable. They're for a call of whatever a map has
+    /// under a builtin's name, and the bytecode makes both.
+    shares: BTreeSet<u32>,
+    /// The functions that calls in place are handed, by the call and which argument of it.
+    handed: BTreeMap<(u32, u32), u32>,
     /// Where each instruction is from, by its pc in `f`.
     at: BTreeMap<u32, At>,
     /// Where the function's own instructions are in `f`, by their pcs.
@@ -994,8 +1445,9 @@ pub(crate) struct Spliced {
     seldom: BTreeSet<u32>,
     /// Where the short way of a call goes on behind that call ([`Short`]).
     backs: BTreeSet<u32>,
-    /// The parts of builtins' walks, by their pcs.
-    parts: BTreeMap<u32, Part>,
+    /// The parts of builtins' walks, by their pcs, with the pc that the builtin's call has in the
+    /// function it's in.
+    parts: BTreeMap<u32, (Part, u32)>,
     /// The registers that the runtime reads if it goes on at a pc, beside those that are read
     /// from there on.
     wants: BTreeMap<u32, Vec<u32>>,
@@ -1006,9 +1458,74 @@ pub(crate) struct Spliced {
     /// Whose constants begin where in the ones of `f`, ascending: the function's
     /// own and then those of each that is in place.
     constants: Vec<(u32, u32)>,
+    /// What the bytecode would miss somewhere ([`Spliced::finds_what_nobody_made`]).
+    lacks: Option<String>,
 }
 
 impl Spliced {
+    /// The rows of the calls in place, as the runtime has them, and behind them one for each
+    /// register of theirs that has a function which isn't made, and for each variable that has no
+    /// cell for that ([`Placed::LATE`]).
+    pub(crate) fn rows(&self) -> Vec<Placed> {
+        let calls = self.calls.iter().map(|call| call.placed);
+        let late = self.late.iter().map(|(call, row)| Placed {
+            within: Placed::LATE | call,
+            ..*row
+        });
+        let alone = self.alone.values().map(|pc| Placed {
+            within: Placed::LATE,
+            pc: *pc,
+            func: self.func,
+        });
+        calls.chain(late).chain(alone).collect()
+    }
+
+    /// Whether the instruction `d` of the function's own gives such a variable its cell: none of the
+    /// one function does.
+    pub(crate) fn has_no(&self, d: &DecodedInstr) -> bool {
+        d.op == Op::CELLNEW && self.alone.contains_key(&d.a)
+    }
+
+    /// Where the body is entered for the VM that would come in at `pc` of the function's own: there,
+    /// but where the bytecode has a function by then that nobody makes here. The variables that such a
+    /// one shares lie in their cells for it, and the body has none of them. So the VM comes in in
+    /// front of its `closure`.
+    pub(crate) fn way_in(&self, pc: u32) -> u32 {
+        self.half_way.get(&pc).copied().unwrap_or(pc)
+    }
+
+    /// Why there can be no body: the bytecode would go on somewhere without a function that it has
+    /// there. That's a defect of this compiler.
+    pub(crate) fn lacks(&self) -> Option<&str> {
+        self.lacks.as_deref()
+    }
+
+    /// Whether some function isn't made, or some variable has no cell: that's for the walk alone
+    /// ([`NO_WALK`]).
+    pub(crate) fn leaves_some_out(&self) -> bool {
+        !(self.late.is_empty() && self.alone.is_empty())
+    }
+
+    /// Whether the instruction `d` of the one function names a variable that has a cell in the
+    /// bytecode, and none here.
+    pub(crate) fn names_one_alone(&self, d: &DecodedInstr) -> bool {
+        let is_one = |r: u32| self.alone.contains_key(&r);
+        !self.alone.is_empty() && cigscript::cig_bytecode::names_register(d, &self.f.lists, is_one)
+    }
+
+    /// Whether the instruction at `pc` makes a function that shares such a variable: the body
+    /// leaves in front of it.
+    pub(crate) fn shares_one(&self, pc: u32) -> bool {
+        self.shares.contains(&pc)
+    }
+
+    /// The functions that call `call` is handed, by the registers of its function that hold them:
+    /// arguments that nobody writes over.
+    pub(crate) fn handed(&self, call: u32) -> BTreeMap<u32, u32> {
+        let its = self.handed.range((call, 0)..=(call, u32::MAX));
+        its.map(|((_, p), func)| (*p, *func)).collect()
+    }
+
     /// Whose constant number `k` of the one function's is, and its number there.
     pub(crate) fn constant(&self, k: u32) -> (u32, u32) {
         let after = self.constants.partition_point(|(first, _)| *first <= k);
@@ -1101,7 +1618,13 @@ impl Spliced {
 
     /// What the instruction at `pc` does of a builtin's walk.
     pub(crate) fn part(&self, pc: u32) -> Option<Part> {
-        self.parts.get(&pc).copied()
+        self.parts.get(&pc).map(|(part, _)| *part)
+    }
+
+    /// Where the call is whose walk the instruction at `pc` is a part of, in the function that call
+    /// is in. (Whoever goes on there may have something to do in front of it: [`At::pc`].)
+    pub(crate) fn walks_for(&self, pc: u32) -> Option<u32> {
+        self.parts.get(&pc).map(|(_, call)| *call)
     }
 
     /// The registers that the runtime reads if it goes on at `pc`, though nothing here does:
@@ -1442,12 +1965,23 @@ struct Splicer<'a, 'm> {
     /// The parts of walks, by their items; the items nobody else can go on at; the registers
     /// that a `ret` reads which is no instruction any more; and the first instruction of a
     /// function that has its argument from another register, with the two.
-    parts: BTreeMap<usize, Part>,
+    parts: BTreeMap<usize, (Part, u32)>,
+    /// Where the call is whose walk is being written.
+    walks_for: u32,
     sealed: BTreeSet<usize>,
     returns: BTreeMap<usize, u32>,
     begins: BTreeMap<usize, Lent>,
     /// Where the function that is about to be written in a walk finds what it captures.
     taken: Option<Vec<Taken>>,
+    /// The functions that calls in place were given for an argument, by the call and the
+    /// argument's number; and those of the call that is about to be written.
+    given: BTreeMap<(u32, u32), Handing>,
+    gives: Vec<Handing>,
+    /// The functions that calls in place are handed and that aren't made.
+    lates: Vec<Unmade>,
+    /// The `closure`s behind the walks of builtins, where only a list has a method of the name: no
+    /// run comes there but with an error.
+    behind: BTreeSet<usize>,
     /// By the items in front of a walk, the registers that the bytecode copies for the call behind
     /// the function's `closure`: whoever goes on at one of these items copies them again.
     copied: BTreeMap<usize, Vec<u32>>,
@@ -1501,10 +2035,15 @@ pub(crate) fn splice(
         nested: 0,
         caught: BTreeMap::new(),
         parts: BTreeMap::new(),
+        walks_for: 0,
         sealed: BTreeSet::new(),
         returns: BTreeMap::new(),
         begins: BTreeMap::new(),
         taken: None,
+        given: BTreeMap::new(),
+        gives: Vec::new(),
+        lates: Vec::new(),
+        behind: BTreeSet::new(),
         copied: BTreeMap::new(),
     };
     let targets = targets(f, &code);
@@ -1563,6 +2102,14 @@ impl Splicer<'_, '_> {
                 self.adds(at, op, (shift.register(d.a), b), None, None);
                 continue;
             }
+            if let (Op::SETUP, Some(taken)) = (d.op, &shift.taken) {
+                let (op, a) = match *taken.get(d.a as usize)? {
+                    Taken::Register(r) => (Op::MOV, r),
+                    Taken::Captured(up) => (Op::SETUP, up),
+                };
+                self.adds(at, op, (a, shift.register(d.b_u)), None, None);
+                continue;
+            }
             if d.op == Op::RET && within != 0 {
                 match self.calls.get(within as usize - 1)?.walk {
                     Some(walk) => self.gives(d, shift, within, walk),
@@ -1599,10 +2146,35 @@ impl Splicer<'_, '_> {
         self.comes * own.copied().unwrap_or(plan::WHOLE) / plan::WHOLE
     }
 
+    /// The functions that the `callf` `d` of the function that call `within` is of gives to one
+    /// that calls them: those that are known there, and those that this one was given itself.
+    fn given_at(&self, d: &DecodedInstr, within: u32) -> Option<Vec<(Given, Option<Handing>)>> {
+        let caller = match within.checked_sub(1) {
+            None => self.func,
+            Some(call) => self.calls.get(call as usize)?.placed.func,
+        };
+        let known = self.bares.given.get(&(caller, d.pc)).into_iter().flatten();
+        let mut all: Vec<_> = known.map(|of| (*of, None)).collect();
+        let takes = self.bares.at(caller).filter(|_| within != 0);
+        let takes = takes.and_then(|bare| bare.takes.get(&d.pc));
+        for its in takes.into_iter().flatten() {
+            if let (Some(p), Some(of)) = (its.to, self.given.get(&(within, its.own))) {
+                let of = Handing {
+                    p,
+                    mov: Some(its.mov),
+                    ..of.clone()
+                };
+                let (func, made) = (of.func, None);
+                all.push((Given { p, func, made }, Some(of)));
+            }
+        }
+        Some(all)
+    }
+
     /// Whether a call of function `func`, with that one's `R(0)` at `first`, can
     /// be written where the functions `around` are, `more` instructions behind
-    /// what there is.
-    fn fits(&self, func: u32, first: u32, around: &[u32], more: u32) -> bool {
+    /// what there is. It's `given` these functions.
+    fn fits(&self, func: u32, first: u32, around: &[u32], more: u32, given: &[Given]) -> bool {
         let Some((bare, f)) = self.bares.at(func).zip(self.bares.function(func)) else {
             return false;
         };
@@ -1611,8 +2183,12 @@ impl Splicer<'_, '_> {
             0 => self.added + more + bare.size <= SUM,
             _ => self.added_by_shorts + more + bare.size <= SHORTS,
         };
-        let is_alone = self.shorts == 0 && !bare.calls && bare.size <= TURNING;
-        if bare.turns && !is_alone {
+        let calls_no_other = || match given {
+            [] => !bare.calls,
+            given => self.bares.calls_those_alone(func, given, DEEP),
+        };
+        let is_alone = self.shorts == 0 && bare.size <= TURNING;
+        if bare.turns && !(is_alone && calls_no_other()) {
             return false;
         }
         around.len() - self.shorts < DEEP
@@ -1635,7 +2211,12 @@ impl Splicer<'_, '_> {
         let func = *self.f.callees.get((shift.callees + d.c) as usize)?;
         let wanted = within != 0 || self.chosen.contains(&d.pc);
         let first = shift.registers + d.a + 1;
-        if !wanted || !self.fits(func, first, around, 0) {
+        let known = self.given_at(d, within)?;
+        let given: Vec<Given> = known.iter().map(|(of, _)| *of).collect();
+        if !wanted || !self.fits(func, first, around, 0, &given) {
+            for of in known.iter().filter_map(|(_, of)| of.as_ref()?.late) {
+                self.lates.get_mut(of)?.is_wanted = true;
+            }
             return self.call_in_short(d, func, shift, within, around);
         }
         let lendable = (0u32..).zip(&self.bares.at(func)?.lendable);
@@ -1666,8 +2247,87 @@ impl Splicer<'_, '_> {
             spots: BTreeSet::new(),
             of_a_value: false,
         });
+        for (given, handing) in known {
+            let handing = match handing {
+                Some(handing) => handing,
+                None => self.hands((func, first), given, shift, within)?,
+            };
+            self.gives.push(handing);
+        }
         self.write_in(d, &there, around)?;
         Some(true)
+    }
+
+    /// Call `call`, which the function of call `within` makes, has `of` in a register. Where nobody
+    /// has made that one, the runtime is told what puts it there.
+    fn has_late(&mut self, call: u32, within: u32, of: &Handing) {
+        let late = of.late.and_then(|late| self.lates.get_mut(late));
+        if let Some((late, pc)) = late.zip(of.mov) {
+            let func = of.func;
+            late.rows.push((call, Placed { within, pc, func }));
+        }
+    }
+
+    /// What a call of function `func`, whose `R(0)` is `first`, hands over as argument `given`, in
+    /// the function that call `within` is of. If that function's `closure` is written
+    /// in the call, and `func` only calls it, no value is made: a null goes where it would be.
+    fn hands(
+        &mut self,
+        (func, first): (u32, u32),
+        given: Given,
+        shift: &Shift,
+        within: u32,
+    ) -> Option<Handing> {
+        let mut handing = Handing {
+            p: given.p,
+            func: given.func,
+            taken: None,
+            late: None,
+            mov: None,
+        };
+        let Some(made) = given.made else {
+            return Some(handing);
+        };
+        let start = *self.starts.get(&(within, made))?;
+        let register = first + given.p;
+        let is_it = |item: &Item| item.op == Op::CLOSURE && item.a == register;
+        if !self.items.get(start).is_some_and(is_it) {
+            return Some(handing);
+        }
+        let upvalues = &self.bares.function(given.func)?.upvalues;
+        let taken = upvalues.iter().map(|up| match up.kind {
+            UpvalKind::ParentLocal => Taken::Register(shift.register(up.index.into())),
+            UpvalKind::ParentUpvalue => match &shift.taken {
+                Some(taken) => taken.get(usize::from(up.index)).copied().unwrap_or(LOST),
+                None => Taken::Captured(shift.captured + u32::from(up.index)),
+            },
+        });
+        let taken: Vec<Taken> = taken.collect();
+        handing.taken = Some(taken);
+        // The runtime makes the value from the function's own registers, and an argument that is
+        // lent isn't there.
+        let is_lent = |up: &UpvalDesc| shift.lent.contains_key(&u32::from(up.index));
+        let is_lent = upvalues.iter().any(is_lent);
+        if is_lent || !self.bares.only_calls_it(func, given.p, DEEP) {
+            return Some(handing);
+        }
+        // Whoever goes on in front of the call copies the other arguments again.
+        let end = self.items.len();
+        let copied = what_copies_read(self.items.get(start..end)?);
+        for n in start..end {
+            self.copied.entry(n).or_default().extend(&copied);
+        }
+        let (its, was) = Unmade::leaves_out(&mut self.items, (start, end))?;
+        handing.late = Some(self.lates.len());
+        handing.mov = Some(made);
+        self.lates.push(Unmade {
+            rows: Vec::new(),
+            closure: start,
+            made: its,
+            was,
+            is_wanted: false,
+        });
+        Some(handing)
     }
 
     /// The `callf` `d` of function `func` by itself, in the function that call `within` is
@@ -1801,15 +2461,32 @@ impl Splicer<'_, '_> {
             Some(call) => self.calls.get(call as usize)?.placed.func,
         };
         let bares = self.bares;
-        let is_nested = within != 0 && !bares.is_counted;
+        // An argument that the call around was given: then it's that function and no other.
+        let takes = bares.at(caller).filter(|_| within != 0);
+        let takes = takes.and_then(|bare| bare.takes.get(&d.pc));
+        let its = takes.into_iter().flatten().find(|its| its.to.is_none());
+        let known = its.and_then(|its| {
+            let of = self.given.get(&(within, its.own))?.clone();
+            let mov = Some(its.mov);
+            Some(Handing { mov, ..of })
+        });
+        let late = known.as_ref().and_then(|of| of.late);
+        let is_its = |of: &Handing| bares.at(of.func).is_some_and(|bare| bare.arity == d.b_u);
+        let known = known.filter(is_its);
+        let is_known = known.is_some();
+        let is_nested = within != 0 && !bares.is_counted && !is_known;
         let wanted = match within {
             0 => self.chosen.contains(&d.pc),
             _ => !is_nested || self.comes_to(within, d.pc) == plan::WHOLE,
         };
         let first = shift.registers + d.a + 1;
         let (mut funcs, mut size) = (Vec::new(), 0);
-        for func in bares.targets(caller, d.pc) {
-            if !wanted || !self.fits(*func, first, around, size) {
+        let targets_of_it = match &known {
+            Some(of) => std::slice::from_ref(&of.func),
+            None => bares.targets(caller, d.pc),
+        };
+        for func in targets_of_it {
+            if !wanted || !self.fits(*func, first, around, size, &[]) {
                 continue;
             }
             let more = size + bares.at(*func)?.size;
@@ -1818,20 +2495,28 @@ impl Splicer<'_, '_> {
                 funcs.push(*func);
             }
         }
+        // Whoever calls what the register has, or asks which one that is, wants a value there.
+        if let Some(late) = late.filter(|_| !is_known || funcs.is_empty()) {
+            self.lates.get_mut(late)?.is_wanted = true;
+        }
         if funcs.is_empty() {
             return Some(false);
         }
         if is_nested {
             self.nested += size;
         }
+        // One that captured nothing, or that finds it elsewhere, needs no value to run.
+        let taken = known.as_ref().and_then(|of| of.taken.clone());
         // An argument is lent where each of them only reads it; and so is the
         // function, which nobody but the questions and the call reads. But where one of
-        // them calls others, a frame of it has the function in the call's own register.
+        // them calls others, a frame of it has the function in the call's own register. And
+        // where it's known nobody asks: then nothing here would read the register that it is
+        // lent from, and the bytecode that goes on in front of the next call of it does.
         let each = || funcs.iter().filter_map(|func| bares.at(*func));
         let reads = |p: u32| each().all(|bare| bare.lendable.get(p as usize) == Some(&true));
         let lendable = (0..d.b_u).filter(|p| reads(*p)).map(Some);
         let is_read = funcs.iter().any(|func| bares.may_call(*func, DEEP));
-        let function = (!is_read).then_some(None);
+        let function = (!is_read && !is_known).then_some(None);
         let lendable: Vec<Option<u32>> = function.into_iter().chain(lendable).collect();
         let each = match targets.contains(&d.pc) {
             true => Vec::new(),
@@ -1856,17 +2541,19 @@ impl Splicer<'_, '_> {
         for func in funcs {
             self.between += 1;
             let next = (BETWEEN, self.between);
-            self.asks.insert(self.items.len(), func);
-            self.loans.get_mut(site)?.spots.insert(self.items.len());
-            self.items.push(Item {
-                at: At { added: true, ..own },
-                op: Op::TEST,
-                a: holds,
-                b: 0,
-                c: 0,
-                to: Some(next),
-                dropped: false,
-            });
+            if !is_known {
+                self.asks.insert(self.items.len(), func);
+                self.loans.get_mut(site)?.spots.insert(self.items.len());
+                self.items.push(Item {
+                    at: At { added: true, ..own },
+                    op: Op::TEST,
+                    a: holds,
+                    b: 0,
+                    c: 0,
+                    to: Some(next),
+                    dropped: false,
+                });
+            }
             let there = There {
                 placed: Placed {
                     within,
@@ -1875,13 +2562,20 @@ impl Splicer<'_, '_> {
                 },
                 first,
                 site,
-                closure: bares.at(func)?.captures.then_some(holds),
-                falls: false,
+                closure: (bares.at(func)?.captures && taken.is_none()).then_some(holds),
+                falls: is_known,
                 is_short: false,
                 walk: None,
             };
+            self.taken = taken.clone();
+            if let Some(known) = &known {
+                self.has_late(self.calls.len() as u32 + 1, within, known);
+            }
             self.write_in(d, &there, around)?;
             self.starts.insert(next, self.items.len());
+        }
+        if is_known {
+            return Some(true);
         }
         self.seldom.push(self.items.len());
         // The call has its arguments where a call has them: what was left out
@@ -1914,7 +2608,7 @@ impl Splicer<'_, '_> {
     /// One more item at `at`, which is `part` of a walk.
     fn adds(&mut self, at: At, op: Op, (a, b): (u32, u32), to: Option<Place>, part: Option<Part>) {
         if let Some(part) = part {
-            self.parts.insert(self.items.len(), part);
+            self.parts.insert(self.items.len(), (part, self.walks_for));
         }
         self.items.push(Item {
             at,
@@ -1956,7 +2650,7 @@ impl Splicer<'_, '_> {
         let call = shift.registers + d.a;
         let behind = shift.registers + bares.function(caller)?.reg_count;
         let first = behind + WALK_FIRST;
-        if !wanted || !self.fits(func, first, around, WALKS) {
+        if !wanted || !self.fits(func, first, around, WALKS, &[]) {
             return Some(false);
         }
         let bare = bares.at(func)?;
@@ -1978,11 +2672,10 @@ impl Splicer<'_, '_> {
             let item = item.filter(|item| item.op == Op::CLOSURE)?;
             own = item.at;
             again = Some((item.a, item.b));
+            copied = what_copies_read(self.items.get(value..)?);
             for (n, item) in self.items.iter_mut().enumerate().skip(value) {
                 if n == value {
                     item.dropped = true;
-                } else if item.op == Op::MOV {
-                    copied.push(item.b);
                 }
                 item.at = At { added: true, ..own };
             }
@@ -2006,6 +2699,7 @@ impl Splicer<'_, '_> {
             (BETWEEN, self.between)
         });
         let (list, item) = (behind + WALK_MADE, behind + WALK_ITEM);
+        self.walks_for = d.pc;
         self.adds(
             at,
             Op::TEST,
@@ -2031,6 +2725,7 @@ impl Splicer<'_, '_> {
         let makes = Part::Makes {
             of: walked,
             filters,
+            is_a_copy: false,
         };
         self.adds(at, Op::NEWLIST, (list, 0), None, Some(makes));
         self.adds(at, Op::LOADINT, (behind + WALK_NEXT, 0), None, None);
@@ -2093,13 +2788,16 @@ impl Splicer<'_, '_> {
                 holds,
                 next,
                 filters,
+                call: (caller, d.pc),
             }),
         };
         self.taken = taken;
         self.write_in(d, &there, around)?;
+        self.walks_for = d.pc;
         self.starts.insert(end, self.items.len());
         self.sealed.insert(self.items.len());
-        self.adds(at, Op::MOV, (call, list), None, Some(Part::Made));
+        let made = Part::Made { filters };
+        self.adds(at, Op::MOV, (call, list), None, Some(made));
         let done = At {
             within,
             pc: after,
@@ -2112,6 +2810,9 @@ impl Splicer<'_, '_> {
         self.seldom.push(self.items.len());
         if let Some(made) = again {
             self.copied.insert(self.items.len(), copied);
+            if bares.only_lists_walk(filters) {
+                self.behind.insert(self.items.len());
+            }
             self.adds(own, Op::CLOSURE, made, None, None);
         }
         let info = d.op.info();
@@ -2145,6 +2846,7 @@ impl Splicer<'_, '_> {
         let makes = Part::Makes {
             of: call,
             filters: false,
+            is_a_copy: true,
         };
         self.adds(at, Op::NEWLIST, (copy, 0), None, Some(makes));
         self.adds(at, Op::MOV, (of(WALK_LIST), call), None, None);
@@ -2157,11 +2859,14 @@ impl Splicer<'_, '_> {
             Some(end),
             Some(Part::Next { func }),
         );
-        let gives = Part::Gives { filters: false };
+        let gives = Part::Gives {
+            filters: false,
+            call: None,
+        };
         self.adds(at, Op::APPENDLIST, (copy, of(WALK_ITEM)), None, Some(gives));
         self.adds(at, Op::JMP, (0, 0), Some(again), None);
         self.starts.insert(end, self.items.len());
-        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Made));
+        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Copied));
     }
 
     /// The `ret` `d` of call `within`, which a builtin makes in its `walk`: what it gives goes
@@ -2189,7 +2894,10 @@ impl Splicer<'_, '_> {
             Op::APPENDLIST,
             (made, value),
             None,
-            Some(Part::Gives { filters }),
+            Some(Part::Gives {
+                filters,
+                call: Some(walk.call),
+            }),
         );
         self.returns
             .extend((from..self.items.len()).map(|i| (i, r)));
@@ -2271,6 +2979,10 @@ impl Splicer<'_, '_> {
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;
+        for of in std::mem::take(&mut self.gives) {
+            self.has_late(call, placed.within, &of);
+            self.given.insert((call, of.p), of);
+        }
         if let Some(short) = self.bares.short(placed.func).filter(|_| is_short) {
             self.left_out.insert((call, short.long));
         }
@@ -2476,8 +3188,87 @@ impl Splicer<'_, '_> {
         next_of(&self.bares.function(func)?.instrs, placed.pc)
     }
 
+    /// Another function may be made between the `closure` of one that nobody makes and the call. The
+    /// bytecode goes on at the first one there ([`Unmade::leaves_out`]), and so does the interpreter,
+    /// which makes a function where machine code can't. It would make the first one and not the other.
+    /// So the first is made as well. All items are as they were.
+    fn makes_what_is_in_the_way(&mut self) {
+        loop {
+            let unmade = self.lates.iter().filter(|late| !late.is_wanted);
+            let unmade: BTreeSet<usize> = unmade.map(|late| late.closure).collect();
+            let is_made = |n: usize| {
+                let item = self.items.get(n);
+                item.is_some_and(|item| item.op == Op::CLOSURE && !item.dropped)
+                    && !unmade.contains(&n)
+            };
+            let is_in_the_way = |late: &&mut Unmade| {
+                let mut behind = late.closure + 1..late.closure + late.was.len();
+                !late.is_wanted && behind.any(is_made)
+            };
+            match self.lates.iter_mut().find(is_in_the_way) {
+                Some(late) => late.is_wanted = true,
+                None => return,
+            }
+        }
+    }
+
+    /// The pcs of the function's own where the bytecode has made a function already that isn't made
+    /// here, or that shares a variable which has no cell here (`alone`): from behind its `closure` up to
+    /// the call that it's for. Each with the pc of the first such `closure`, which is where the body is
+    /// entered instead ([`Spliced::way_in`]).
+    fn half_way(&self, alone: &BTreeMap<u32, u32>) -> Option<BTreeMap<u32, u32>> {
+        let f = self.bares.function(self.func)?;
+        let own = self.lates.iter().filter_map(|late| late.was.first());
+        let own = own.filter(|at| at.within == 0).map(|at| at.pc);
+        let unmade: BTreeSet<u32> = own.collect();
+        let mut all = BTreeMap::new();
+        if unmade.is_empty() && alone.is_empty() {
+            return Some(all);
+        }
+        let (_, code) = decode_table(&f.instrs).ok()?;
+        let shares = |d: &DecodedInstr| {
+            let child = f.children.get(d.b_u as usize);
+            let mut taken = child.map_or(&[][..], |child| &child.upvalues).iter();
+            taken.any(|up| {
+                up.kind == UpvalKind::ParentLocal && alone.contains_key(&u32::from(up.index))
+            })
+        };
+        let made = code.iter().flatten();
+        let made = made.filter(|d| d.op == Op::CLOSURE && (unmade.contains(&d.pc) || shares(d)));
+        for d in made {
+            let behind = code.get((d.pc + d.width) as usize..)?;
+            for next in behind.iter().flatten() {
+                all.entry(next.pc).or_insert(d.pc);
+                if typed::reads(next, f).contains(&d.a) || puts_into(next, d.a) {
+                    break;
+                }
+            }
+        }
+        Some(all)
+    }
+
     /// The items as a function's words.
     fn laid_out(mut self) -> Option<Spliced> {
+        // Those that somebody wants are made where their `closure` stands. One call can be handed
+        // several, whose items lie in one another's: so all are as they were first, and then the
+        // others left out again.
+        for late in self.lates.iter().rev() {
+            late.puts_back(&mut self.items)?;
+        }
+        self.makes_what_is_in_the_way();
+        self.lates.retain(|late| !late.is_wanted);
+        let closures = self.lates.iter().map(|late| self.items.get(late.closure));
+        let left_out = closures.map(|item| item.map(|item| (item.at.within, item.at.pc)));
+        let left_out = left_out.collect::<Option<BTreeSet<Place>>>()?;
+        for late in &self.lates {
+            let its = (late.closure, late.closure + late.was.len());
+            Unmade::leaves_out(&mut self.items, its)?;
+        }
+        let (alone, shares) = self.alone();
+        let half_way = self.half_way(&alone)?;
+        let gives_one = |item: &&mut Item| item.op == Op::CELLNEW && alone.contains_key(&item.a);
+        let given = self.items.iter_mut().filter(gives_one);
+        given.for_each(|item| item.dropped = true);
         // A jump's reach depends on where everything lies, and where that is
         // on which instructions take two words. An instruction only ever
         // grows.
@@ -2588,9 +3379,16 @@ impl Splicer<'_, '_> {
         let mut constants: Vec<(u32, u32)> = pools.map(|(func, at)| (at.0, *func)).collect();
         constants.push((0, self.func));
         constants.sort_by_key(|(first, func)| (*first, of(*func)));
-        Some(Spliced {
+        let late = self.lates.iter().flat_map(|late| late.rows.clone());
+        let mut spliced = Spliced {
             f: self.f,
             regs,
+            late: late.collect(),
+            alone,
+            half_way,
+            func: self.func,
+            shares: shares.iter().map(|item| pcs[*item]).collect(),
+            handed: self.given.iter().map(|(p, of)| (*p, of.func)).collect(),
             calls: self.calls,
             constants,
             at,
@@ -2606,7 +3404,50 @@ impl Splicer<'_, '_> {
             wants,
             sealed,
             captured: self.captured,
-        })
+            lacks: None,
+        };
+        #[cfg(all(test, target_os = "linux"))]
+        if FORGETS_A_ROW.get() {
+            spliced.late.pop();
+        }
+        let looked = spliced.finds_what_nobody_made(self.bares, &left_out);
+        spliced.lacks = looked.err();
+        Some(spliced)
+    }
+
+    /// The function's own variables that nobody shares here, each by its register, with the pc of the
+    /// first instruction that gives it a cell. In the bytecode a variable has one if a function that
+    /// captures it may see it change, or change it. Where no value is made of any such function, each
+    /// has it in the register, as the function itself has.
+    ///
+    /// And the items that would make a function which shares one after all: the body leaves there
+    /// ([`Splicer::behind`]).
+    fn alone(&self) -> (BTreeMap<u32, u32>, BTreeSet<usize>) {
+        let captures = |child: u32| {
+            let of = self.f.children.get(child as usize);
+            let own = of.map_or(&[][..], |of| &of.upvalues).iter();
+            let own = own.filter(|up| up.kind == UpvalKind::ParentLocal);
+            own.map(|up| u32::from(up.index))
+        };
+        let at = |n: &usize| self.items.get(*n).map(|item| item.b);
+        // Those that a function shares which nobody makes, and none that is made.
+        let unmade = self.lates.iter().map(|late| late.made);
+        let unmade = unmade.chain(self.behind.iter().filter_map(at));
+        let mut shared: BTreeSet<u32> = unmade.flat_map(captures).collect();
+        for (n, item) in self.items.iter().enumerate() {
+            if item.op == Op::CLOSURE && !item.dropped && !self.behind.contains(&n) {
+                captures(item.b).for_each(|r| _ = shared.remove(&r));
+            }
+        }
+        let mut alone = BTreeMap::new();
+        let given = self.items.iter().filter(|item| item.op == Op::CELLNEW);
+        for item in given.filter(|item| shared.contains(&item.a)) {
+            alone.entry(item.a).or_insert(item.at.pc);
+        }
+        let shares =
+            |n: &&usize| at(n).is_some_and(|of| captures(of).any(|r| alone.contains_key(&r)));
+        let shares = self.behind.iter().filter(shares).copied().collect();
+        (alone, shares)
     }
 
     /// The function call `call` is of, and what the call has lent.
@@ -2801,5 +3642,22 @@ impl Item {
     }
 }
 
+mod nobodys;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// What this thread writes has a row too few ([`Spliced::rows`]): one that is for a function
+    /// which nobody made.
+    static FORGETS_A_ROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with a defect in every function that is put together.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_a_row_forgotten<T>(f: impl FnOnce() -> T) -> T {
+    FORGETS_A_ROW.set(true);
+    let out = f();
+    FORGETS_A_ROW.set(false);
+    out
+}

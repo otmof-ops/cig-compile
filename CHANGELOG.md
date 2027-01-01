@@ -5,6 +5,50 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Two numbers are asked once which they are** (otmof-ops/cig-script#388; decision 0060). In
+  `if a == b { .. } if a < b { .. }` the second comparison asked both sides again whether they are
+  ints or floats, and two floats took the long way for two numbers of any kind. Two ints and two
+  floats go ways of their own now, and the next comparison has a version for each. What a small
+  function gives as -1, 0 or 1 isn't compared again behind its call. And a value that lies in the
+  frame as well is taken along in its register from block to block. Sorting 3,000 numbers by such
+  a function takes 0.93 of the cycles with ints, 0.88 with floats and 0.96 with both mixed, and CD
+  of Are We Fast Yet 0.94. A loop that looks for the largest of a list of floats out of a JSON text
+  takes 0.56, and one that looks for the two largest 0.48.
+- **A list of one kind is read where its numbers lie** (otmof-ops/cig-script#388; decision 0057). A
+  list whose items are all whole numbers, all floats or all bools has them as such since interface
+  23, eight bytes each or one, with nothing in front that says what they are. Machine code knows by
+  what a program puts into its lists which of them do, and one comparison answers whether there is
+  such an item and what kind it has. Where nobody can tell it's made a list of values once, in
+  front of the loop, and the loop is what it was. A list out of a JSON text has values from the
+  beginning. Sieve of Are We Fast Yet takes 0.80 of its cycles, Queens 0.86, two tables of numbers
+  multiplied 0.82, and the sieve of `bench/compute` 0.56. `map` and `filter` put each number where
+  it belongs at once.
+- **Lists of a few items have a benchmark of their own** (decision 0057, section 11). One of these
+  takes a few tens of cycles from its making to its end, so what it costs shows in no larger
+  program. `bench/small` has 38 programs of a few lines that each make, hand over or read such a
+  list in every turn, and `pairs.py` sets two builds beside each other. With numbers as such they
+  take 0.946 of the cycles in the mean where `cigcompile` builds them, and 0.941 under
+  `cig run`.
+- **A float that is only moved goes through an integer register** (decision 0057, section 9). One that
+  was stored a moment ago came back five cycles later than a whole number does. Neighbors that
+  change places in a list of floats take 0.39 of the cycles.
+- **What is added to a number is one** (decision 0057, section 8). A sum of a number and something
+  of which nobody knows anything is a number or an error, so what holds such a sum needs no holder
+  and no question whether it owns memory.
+- **A function keeps its machine code where another way reads the same value out of something else**
+  (otmof-ops/cig-script#388; decision 0036, section 10). In `y = z.f; x = y.l; z.f = null` nobody has
+  `y` but the field, so `x` is held by itself before that gets something else. If the function put `y`
+  into a list on another way and read it from there, machine code took it for that list's on every
+  way. It found out when `y` went, left for the bytecode each time, and after a while nobody entered
+  it any more. A loop that calls five small functions, one of them like that, takes 0.50 of its
+  cycles now. None of the 47 programs that are counted changes.
+- **A script's first run waits less for its compiler** (otmof-ops/cig-script#388; decision 0051).
+  What a compile runs of `cig-cherry` lies side by side in a release now, what the training never
+  ran lies apart, and both programs bring the pages that they correct by one call. `cig-cherry`
+  starts in 0.76 of the time and `cigcompile` in 0.69. A compile takes 0.95 of the cycles, the
+  system's among them, and holds 2 MB less, which is 0.84 of its memory. That goes for the Linux
+  releases on x86-64 and aarch64. And the names of their functions are packed there, as cig's are:
+  `cigcompile` is 23.6 MB and was 27.6, `cig-cherry` 18.9 and was 22.3.
 - **Functions call each other for less** (otmof-ops/cig-script#388; decision 0056). What every
   function needs, where its registers are, how many steps are left and the record of its call, has
   the same registers of the processor in all machine code now, on x86-64 and on ARM, and nobody
@@ -19,12 +63,40 @@ project follows semantic versioning.
 - **A loop that counts some of what it goes over waits for less** (otmof-ops/cig-script#388; decision
   0050, section 4). In `for b in xs { if b { n += 1 } }` the answer chose between two sums, and the
   next turn waited for the choice. Now the answer is the number that is added.
+- **A variable that only such a function shares lies in its register** (otmof-ops/cig-script#388;
+  decision 0058, point 5). `total` in `each(xs, pack(x) { total += x })` belongs to two functions,
+  so the bytecode has it in a block of its own. Where no value is made of the function, nobody
+  else can reach it, and machine code has it in a register of the machine's. The same holds for a
+  function that is written in the call of a list's `map` or `filter`, which was no walk in place
+  at all if it wrote to a variable. Such an `each` over eight numbers takes 18 cycles instead of
+  62, and its loop by hand 13 to 15. A `map` over eight numbers with a function that counts takes 696
+  instructions where it took 6,274. A function that adds up with an `each` of its own takes 0.38 of
+  the cycles it took, since its body begins where the function does.
+- **A walk that a script writes itself costs what its loop costs** (otmof-ops/cig-script#388;
+  decision 0058). `each(xs, pack(x) { .. })`, where `each` is the script's own, made a function,
+  copied the list, and called through a value for each item. Now the call goes in place with the
+  function that is written in it, up to three deep. Nobody makes a value of that function if
+  nobody reads one, and the loop walks the list itself where the function writes to none. A
+  walk over eight numbers that adds up takes 62 cycles where it took 356, and Havlak of Are We
+  Fast Yet, which has twelve such walks, three quarters of its cycles. Where a body stops in the middle, the
+  runtime makes the functions that the bytecode has there. This needs a runtime of `cig-native`'s
+  interface 22.
 - **A function that is made a plainer way says so.** Where the back end finds no register for some
   instruction of a function it gives it up, and the function is made the older way: right, and
   slower wherever it goes, and nobody heard of it. Its line in `cig-cherry bodies --report` says that
   now, and why, as it does where a function is longer than a body may be. In the test suite one that
   is given up is an error, on x86-64 and on ARM, as it has been where the generator itself refuses
   one. And the three that are too long are named in a list.
+- **A value doesn't outlive the variable whose place it is in.** In a loop, variables that are never
+  wanted at the same place share a register, and whose lives those are is known before any code is
+  made. On x86-64 a value that was written to a variable could go on in that one's place, where its
+  own register was wanted or where ways met, for longer than anybody asked for the variable. Then
+  two were wanted in one register. The back end refused the function and made it once more with a
+  register for each variable alone, which is right and slower. Two random programs had such a
+  function, and no script of the suite. Now a value only goes on there if the variable shares its
+  registers with nobody. The 36 programs that are counted take as many instructions as before.
+  - The tests hold every function to what is known of its variables' lives, behind each step, and
+    not only where two collide. (Internal.)
 - **A walk in a function that was handed to another gives each frame its own function.** In
   `fold(xs, [], pack(a, x) => a + [x].map(pack(y) => some(y)))` the walk goes in place, and the
   function around it does too. Where `some` had to stop in the middle, for a text where a number was or

@@ -735,6 +735,52 @@ impl Function {
         v
     }
 
+    /// A float that is read only to be put somewhere else is a word on the way, and goes through a
+    /// register for those. How many there are.
+    ///
+    /// Whoever reads what was written a moment before has it from the processor and not from memory.
+    /// Out of a float's register and into another one that takes some cycles more: where the items
+    /// of a list change places from one end to the other, eight for each and not three.
+    pub(crate) fn sends_words(&mut self) -> usize {
+        let mut goes = vec![false; self.values.len()];
+        for (step, makes) in &self.steps {
+            if matches!(step, Step::Op(Op::Load(Type::F64, ..))) {
+                goes[makes.start as usize] = true;
+            }
+        }
+        for (step, _) in &self.steps {
+            match step {
+                // (What is an address is no float.)
+                Step::Op(Op::Store(..) | Op::Bits(..)) => {}
+                step => step.each_use(|v| goes[v.index()] = false),
+            }
+        }
+        // Its bits are itself then.
+        let mut bits: Vec<Option<Value>> = vec![None; self.values.len()];
+        let mut words = 0;
+        for (step, makes) in &mut self.steps {
+            let makes = makes.start as usize;
+            match step {
+                Step::Op(Op::Load(ty, ..)) if goes[makes] => {
+                    *ty = Type::I64;
+                    self.values[makes] = Type::I64;
+                    words += 1;
+                }
+                Step::Op(Op::Bits(_, v)) if goes[v.index()] => {
+                    bits[makes] = Some(*v);
+                    *step = Step::Op(Op::Int(Type::I64, 0));
+                }
+                _ => {}
+            }
+        }
+        if words > 0 {
+            for (step, _) in &mut self.steps {
+                step.each_use_mut(|v| *v = bits[v.index()].unwrap_or(*v));
+            }
+        }
+        words
+    }
+
     /// Fill the blocks anew: these ones, in the order they lie in, each with
     /// its steps and its end. The others are filled no more, and no way may
     /// lead to one. What a block takes stays as it is.

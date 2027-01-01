@@ -1,0 +1,14 @@
+# Two thousand records are put in order by two whole numbers: the key of each is a pair.
+roll seed = 42
+pull random(limit) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % limit
+}
+stick records = []
+for i in 0..2000 { records.push({year: 1950 + random(80), month: 1 + random(12), id: i}) }
+roll sum = 0
+for again in 0..1000 {
+  stick ordered = records.sort_by(pack(r) => [r.year, r.month])
+  sum += ordered[again].id
+}
+exhale sum

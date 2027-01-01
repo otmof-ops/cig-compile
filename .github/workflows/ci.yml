@@ -372,7 +372,7 @@ jobs:
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_MIXED_RANDOM=1:25 ;;
-            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 DIFF_GAINING_RANDOM=1:30 DIFF_RINGS_RANDOM=1:30 DIFF_KEYED_RANDOM=1:30 DIFF_SOUGHT_RANDOM=1:30 ;;
+            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 DIFF_GAINING_RANDOM=1:30 DIFF_RINGS_RANDOM=1:30 DIFF_WALKERS_RANDOM=1:30 DIFF_KEYED_RANDOM=1:30 DIFF_SOUGHT_RANDOM=1:30 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -381,7 +381,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MOVED_RANDOM=1:40 DIFF_TOLD_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_TREES_RANDOM=1:40 DIFF_TURNING_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40 DIFF_GAINING_RANDOM=1:40 DIFF_RINGS_RANDOM=1:40 DIFF_KEYED_RANDOM=1:40 DIFF_SOUGHT_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MOVED_RANDOM=1:40 DIFF_TOLD_RANDOM=1:40 DIFF_ORDERED_RANDOM=1:40 DIFF_FLAT_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_TREES_RANDOM=1:40 DIFF_TURNING_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40 DIFF_GAINING_RANDOM=1:40 DIFF_RINGS_RANDOM=1:40 DIFF_WALKERS_RANDOM=1:40 DIFF_KEYED_RANDOM=1:40 DIFF_SOUGHT_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -500,7 +500,10 @@ jobs:
           export CIGSCRIPT_SRC="$PWD/cigscript-src"
           cargo test --release --features fence-heap --test differential --no-run
           if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
-          DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
+          # (The scripts twice more: each register that is lent something holds it as late as it may,
+          # and then as early. Neither may matter to what a program reads.)
+          DIFF_FILTER=corpus/ DIFF_BODIES=every,held-late,held-early \
+            cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
           DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 DIFF_GAINING_RANDOM=1:120 DIFF_RINGS_RANDOM=1:120 \
             cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
           # And with a runtime that looks for what nobody can ask for any more at each function

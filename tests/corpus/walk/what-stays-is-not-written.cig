@@ -1,0 +1,110 @@
+# Two numbers are compared in a loop, and on one way a variable stays what it was. Nobody writes it there, whatever was found out about it, and on the other way it gets the other one's word.
+pull most(xs) { roll m = xs[0]; for x in xs { if x > m { m = x } }; snuff m }
+pull least(xs) { roll m = xs[0]; for x in xs { if x < m { m = x } }; snuff m }
+pull most_from(xs, m) { for x in xs { if m < x { m = x } }; snuff m }
+pull at_least(xs, m) { for x in xs { if m <= x { m = x } }; snuff m }
+pull last_over(xs, over) { roll m = null; for x in xs { if x > over { m = x } }; snuff m }
+pull over(xs, n) { roll many = 0; for x in xs { if x > n { many += 1 } }; snuff many }
+pull two_best(xs) {
+  roll a = xs[0]
+  roll b = xs[0]
+  for x in xs { if x > a { b = a; a = x } else if x > b { b = x } }
+  snuff [a, b]
+}
+pull between(xs, lo, hi) {
+  roll most = lo
+  roll many = 0
+  for x in xs { if x >= lo and x < hi { many += 1; if x > most { most = x } } }
+  snuff [many, most]
+}
+pull clamped(xs, lo, hi) {
+  roll out = []
+  for x in xs {
+    roll v = x
+    if v < lo { v = lo }
+    if v > hi { v = hi }
+    out.push(v)
+  }
+  snuff out
+}
+pull runs(xs, limit) {
+  roll mean = xs[0]
+  roll resets = 0
+  for x in xs {
+    mean = mean + (x - mean) / 2
+    if mean > limit { mean = xs[0]; resets += 1 }
+  }
+  snuff [mean, resets]
+}
+# Where it lies and what it is, and the loop is left in the middle.
+pull where_most(xs, enough) {
+  roll m = xs[0]
+  roll at = 0
+  for i in 0..len(xs) {
+    if xs[i] > m { m = xs[i]; at = i }
+    if m >= enough { snuff [m, at, "enough"] }
+  }
+  snuff [m, at, "all"]
+}
+# The variable is another one's as well, on some turns or on all.
+pull both(xs) {
+  roll m = xs[0]
+  roll was = m
+  roll said = 0
+  for x in xs {
+    if x > m { was = m; m = x } else { was = x }
+    if was == m { said += 1 }
+    if was < m { was = m }
+    if was == m { said += 10 }
+  }
+  snuff [m, was, said]
+}
+pull shared(xs) {
+  roll m = xs[0]
+  pull takes(x) { if x > m { m = x } }
+  for x in xs { takes(x); if x == m { m = x } }
+  snuff m
+}
+pull tries(f, xs) {
+  try { snuff f(xs) } ashtray e { snuff e.message }
+}
+stick nan = 1e308 * 10.0 - 1e308 * 10.0
+stick lists = [
+  [3, 1, 4, 1, 5, 9, 2, 6],
+  [3.5, 1.25, 4.0, 1.25, 5.5, 9.75, 2.0, 6.5],
+  [3, 1.5, 4, 1.5, 5.0, 5, 2, 6.25],
+  [1, 1.0, 1, 1.0],
+  [1.0, 1, 1.0, 1],
+  [-0.0, 0.0, 0, -0.0],
+  [0.0, -0.0, 0],
+  [9007199254740992.0, 9007199254740993, 9007199254740994.0],
+  [9007199254740993, 9007199254740992.0, 9007199254740992],
+  [9223372036854775807, 9223372036854775807.0, 1],
+  ["b", "a", "c"],
+  [1, "a", 2],
+  [1.5, null],
+  [nan, 1.5, 2],
+  [1.5, nan, 2],
+  [7.5]
+]
+for xs in lists {
+  exhale [tries(most, xs), tries(least, xs), tries(two_best, xs), tries(both, xs), tries(shared, xs)]
+  for m in [0, 2, 2.5, 100, -1.5] {
+    exhale [m, tries(pack(l) => most_from(l, m), xs), tries(pack(l) => at_least(l, m), xs), tries(pack(l) => last_over(l, m), xs), tries(pack(l) => over(l, m), xs)]
+    exhale [tries(pack(l) => between(l, m, 6), xs), tries(pack(l) => clamped(l, m, 5.5), xs), tries(pack(l) => runs(l, m), xs), tries(pack(l) => where_most(l, m), xs)]
+  }
+}
+# Long enough that machine code goes round for a while, the same numbers as ints and as floats.
+stick whole = []
+stick parts = []
+stick some = []
+for i in 0..400 {
+  stick n = (i * 7919) % 1000
+  whole.push(n)
+  parts.push(n / 8)
+  if i % 7 == 3 { some.push(n / 8) } else { some.push(n) }
+}
+for xs in [whole, parts, some] {
+  exhale [most(xs), least(xs), two_best(xs), last_over(xs, 99), over(xs, 99), over(xs, 99.5), between(xs, 10, 100.5), where_most(xs, 999.5), both(xs), shared(xs)]
+  exhale [runs(xs, 60), runs(xs, 60.5)]
+}

@@ -1,0 +1,8 @@
+# A function gives two numbers, and both are read.
+pull two(n) { snuff [n, n + 1] }
+roll s = 0
+for turn in 0..8000000 {
+  stick p = two(turn)
+  s += p[0] * p[1] % 7
+}
+exhale s

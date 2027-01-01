@@ -1,0 +1,8 @@
+# How many of a list of floats lie over an int.
+pull over(xs, n) { roll many = 0; for x in xs { if x > n { many += 1 } }; snuff many }
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..40000 { s += over(xs, turn % 1000) }
+exhale s

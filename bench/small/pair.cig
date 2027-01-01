@@ -1,0 +1,8 @@
+# A pair of a number and another kind of number, and one of them is read.
+roll s = 0
+stick k = 0.5
+for turn in 0..10000000 {
+  stick p = [k, turn]
+  s += p[1]
+}
+exhale s

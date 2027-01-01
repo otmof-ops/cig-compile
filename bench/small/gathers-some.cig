@@ -1,0 +1,10 @@
+# Those of four numbers that are below a limit, which are none to all of them.
+pull below(xs, limit) {
+  stick out = []
+  for x in xs { if x < limit { out.push(x) } }
+  snuff out
+}
+stick xs = [5, 3, 9, 1]
+roll s = 0
+for turn in 0..6000000 { s += below(xs, turn % 10).len() }
+exhale s

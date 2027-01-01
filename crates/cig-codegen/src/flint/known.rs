@@ -49,7 +49,8 @@ pub(super) struct Known {
     /// For each of those the last block that all of its ways pass.
     pub parted: Vec<Block>,
     /// For each block that is entered from one, the values made before it
-    /// that are used in it, or in what is entered from it.
+    /// that are used in it, or in what is entered from it: also those that
+    /// have a home.
     pub needs: Made<Value>,
     /// How often each value is used by what is done.
     pub uses: Vec<u32>,
@@ -361,10 +362,10 @@ impl Known {
                 }
                 open.pop();
                 done[block.index()] = true;
-                let is_needed = |v: Value| {
-                    let near = self.same[v.index()].is_none() && !far[v.index()];
-                    near && made[v.index()] != block
-                };
+                // One that lies at home as well is taken along like the others: it's in a register
+                // where it was made, and where it was read, as long as nothing else wants that.
+                let is_needed =
+                    |v: Value| self.same[v.index()].is_none() && made[v.index()] != block;
                 needs.make(block.index(), |own| {
                     for at in f.steps_of(block).filter(|at| !self.idle[*at]) {
                         f.step(at).0.each_use(|v| {
@@ -537,48 +538,24 @@ enum Does {
     Calls,
 }
 
-impl Known {
-    /// Which variables' lives meet, of those that `is_asked` says yes to. Nothing is known of the
-    /// others.
-    ///
-    /// A variable's place is taken wherever the variable is asked for, and
-    /// wherever a value is still to be used that lives in its place. The code
-    /// that is made has three kinds of those: a value that was read of it
-    /// stays where the variable is; so does a value that the step before a
-    /// write made, which is made in the variable's own register and is its
-    /// word from the write on; and what is narrowed of either is the same
-    /// word in the same place (so one value may be in two variables'
-    /// places, one after the other). Each is taken to be there from where it is
-    /// made to its last use, which is never less than the code does (a write
-    /// to the variable moves such a value away), and a step that is not done
-    /// counts as one that is.
-    ///
-    /// What is in a variable's place changes only where the variable is
-    /// written, and in the steps' place also where a body is called: it gives
-    /// back its own there, whoever asks for the older ones. So two variables
-    /// meet where one is written while the other's place is taken, and the
-    /// steps' variable meets those whose place is taken behind such a call;
-    /// and any two do that are both asked for from the function's first step
-    /// on. Where two do not meet, nothing of the one is anywhere when the
-    /// place changes for the other. The emitters hold themselves to that.
-    pub fn lives(&self, f: &Function, is_asked: impl Fn(Variable) -> bool) -> Lives {
-        const NONE: u32 = u32::MAX;
-        /// In the place of a variable that nobody asks about.
-        const OTHER: u32 = u32::MAX - 1;
-        let mut variable = vec![NONE; f.variables().len()];
-        let mut count = 0;
-        for (n, number) in variable.iter_mut().enumerate() {
-            if is_asked(crate::ir::variable(n as u32)) {
-                *number = count;
-                count += 1;
-            }
-        }
-        let its = |var: Variable| Some(variable[var.index()]).filter(|n| *n != NONE);
-        // The values that live in a variable's place, each with a number of
-        // its own for that, and for each number the variable. A value has up
-        // to two: one for the variable it is the word of (it was read of it,
-        // or narrowed of such a one), and one for the variable it is written
-        // to by the step behind the one that makes it.
+/// No number.
+const NONE: u32 = u32::MAX;
+/// In the place of a variable that nobody asks about.
+const OTHER: u32 = u32::MAX - 1;
+
+/// The values that live in a variable's place ([`Known::lives`]), each with a number of its own
+/// for that. A value has up to two: one for the variable it is the word of (it was read of it, or
+/// it's what every body is given there, or it was narrowed of such a one), and one for the
+/// variable it is written to by the step behind the one that makes it.
+pub(super) struct Places {
+    number: Vec<[u32; 2]>,
+    /// For each number the variable.
+    of: Vec<Variable>,
+}
+
+impl Places {
+    /// The places of the variables that `its` has a number for.
+    pub fn of(f: &Function, known: &Known, its: impl Fn(Variable) -> Option<u32>) -> Places {
         const WORD: usize = 0;
         const MADE: usize = 1;
         let mut number = vec![[NONE; 2]; f.values()];
@@ -594,16 +571,21 @@ impl Known {
                 };
             }
         };
+        let first = known.order.first().filter(|_| f.signature.is_a_body);
+        let given = first.map_or(&[][..], |first| f.takes(*first));
+        for (v, var) in given.iter().zip(f.common().into_iter().flatten()) {
+            lives_in(&mut place_of, &mut number[v.index()][WORD], its(var));
+        }
         // What is narrowed: the value, and of which one.
         let mut narrowed: Vec<(u32, Value)> = Vec::new();
-        for block in &self.order {
+        for block in &known.order {
             let mut before: Option<usize> = None;
             for at in f.steps_of(*block) {
                 let (step, makes) = f.step(at);
                 if let Step::Op(crate::ir::Op::Narrow(_, x)) = step {
                     narrowed.push((makes.start, *x));
                 }
-                if self.idle[at] {
+                if known.idle[at] {
                     continue;
                 }
                 match step {
@@ -639,6 +621,97 @@ impl Known {
                 break;
             }
         }
+        Places {
+            number,
+            of: place_of,
+        }
+    }
+
+    /// Whether the value may be in the variable's place.
+    #[cfg(test)]
+    pub fn has(&self, v: Value, var: Variable) -> bool {
+        let its = self.number[v.index()].into_iter();
+        its.filter_map(|n| self.of.get(n as usize))
+            .any(|x| *x == var)
+    }
+}
+
+#[cfg(test)]
+impl Lives {
+    /// What the books of both emitters hold the lives to: the variable that `step` gives another
+    /// word meets all whose places are taken behind it, whether the two have a register together
+    /// or not. So a life that ends too early shows in any function that has one, and not only in
+    /// the one among thousands where two collide.
+    pub fn have(
+        &self,
+        f: &Function,
+        step: &Step,
+        is_taken: impl Fn(Variable) -> bool,
+    ) -> Result<(), String> {
+        let gets_one = match step {
+            Step::Write(var, _) => Some(*var),
+            // A body gives back its own steps.
+            _ if f.calls_by(step).is_some_and(|sig| sig.is_a_body) => {
+                f.common().map(|common| common[COMMON_STEPS])
+            }
+            _ => None,
+        };
+        let Some(var) = gets_one else {
+            return Ok(());
+        };
+        let mut others = (0..f.variables().len() as u32).map(crate::ir::variable);
+        match others.find(|other| !self.meet(var, *other) && is_taken(*other)) {
+            Some(other) => Err(format!(
+                "{var:?} gets another word while the place of {other:?} is taken, and their lives don't meet"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Known {
+    /// Which variables' lives meet, of those that `is_asked` says yes to. Nothing is known of the
+    /// others.
+    ///
+    /// A variable's place is taken wherever the variable is asked for, and
+    /// wherever a value is still to be used that lives in its place. The code
+    /// that is made has four kinds of those ([`Places`]): a value that was read of it
+    /// stays where the variable is; so does what a body is given for a variable
+    /// that all bodies have; so does a value that the step before a
+    /// write made, which is made in the variable's own register and is its
+    /// word from the write on; and what is narrowed of any of them is the same
+    /// word in the same place (so one value may be in two variables'
+    /// places, one after the other). Each is taken to be there from where it is
+    /// made to its last use, which is never less than the code does (a write
+    /// to the variable moves such a value away), and a step that is not done
+    /// counts as one that is.
+    ///
+    /// Any other value that a variable was given stays out of its place, if the variable shares a
+    /// register in some loop ([`Regions::shares`](super::loops::Regions::shares)). It would be
+    /// there for longer than anybody asks for the variable, and nobody here would know.
+    ///
+    /// What is in a variable's place changes only where the variable is
+    /// written, and in the steps' place also where a body is called: it gives
+    /// back its own there, whoever asks for the older ones. So two variables
+    /// meet where one is written while the other's place is taken, and the
+    /// steps' variable meets those whose place is taken behind such a call;
+    /// and any two do that are both asked for from the function's first step
+    /// on. Where two do not meet, nothing of the one is anywhere when the
+    /// place changes for the other. The emitters hold themselves to that.
+    pub fn lives(&self, f: &Function, is_asked: impl Fn(Variable) -> bool) -> Lives {
+        let mut variable = vec![NONE; f.variables().len()];
+        let mut count = 0;
+        for (n, number) in variable.iter_mut().enumerate() {
+            if is_asked(crate::ir::variable(n as u32)) {
+                *number = count;
+                count += 1;
+            }
+        }
+        let its = |var: Variable| Some(variable[var.index()]).filter(|n| *n != NONE);
+        let Places {
+            number,
+            of: place_of,
+        } = Places::of(f, self, its);
         // From here on nothing else of the function is looked at.
         let mut does: Vec<Does> = Vec::new();
         let mut own = vec![0..0; f.blocks()];

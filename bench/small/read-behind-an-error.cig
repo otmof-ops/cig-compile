@@ -1,0 +1,35 @@
+# A record's list is read before and behind a call that puts another one there and raises.
+stick held = []
+
+# Puts other lists into the record that its caller has, and raises.
+pull changes_it() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 6]
+  o.all[0] = [o.n[0], 7]
+  cough "changed ${o.n[0]}"
+}
+
+pull inner(o) {
+  roll a = len(o.n)
+  a += o.size()
+  snuff a + o.n[0]
+}
+
+pull reads(o) {
+  roll a = len(o.n)
+  try {
+    a += inner(o)
+  } ashtray {
+    a += len(o.n) * 10
+  }
+  snuff a + o.n[0]
+}
+
+roll s = 0
+for i in 0..500000 {
+  stick o = {n: [i], all: [[i, i]], size: changes_it}
+  while held.len() > 0 { held.pop() }
+  held.push(o)
+  s += reads(o)
+}
+exhale s

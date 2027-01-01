@@ -14,6 +14,16 @@ use super::*;
 /// How many instructions there may be in front of the question, which each way makes for itself.
 const BEFORE: usize = 4;
 
+/// What a way knows of a value.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Told {
+    Nothing,
+    /// Whether it's a true one.
+    Is(bool),
+    /// It's this number.
+    Int(i64),
+}
+
 impl Walk<'_> {
     /// The way from here knows whether `answer` is true, if a register has that: somebody may ask it
     /// again.
@@ -42,14 +52,27 @@ impl Walk<'_> {
         }
     }
 
+    /// What a way has in a register, as far as an answer can be had from it.
+    fn has_told(&self, r: u32) -> Told {
+        match self.picture.regs[r as usize].what {
+            What::Int(v) if !self.is_shared(r) => {
+                let known = self.constants.get(&v.index());
+                known.map_or(Told::Nothing, |n| Told::Int(*n))
+            }
+            _ => self.is_told(r).map_or(Told::Nothing, Told::Is),
+        }
+    }
+
     /// Where a way goes on that comes to `to`, if there's hardly more than a question there, and it
-    /// knows the answer: the pc of the question, and where that answer leads.
+    /// knows the answer: the pc of the question, and where that answer leads. The question is whether
+    /// a register has a true value, or it compares two of which the way knows each: a function in
+    /// place that gives 0, 1 or -1 is asked for that behind its call.
     pub(super) fn leads_past(&self, to: u32) -> Option<(u32, u32)> {
         if self.g.flow.loop_heads.contains(&to) || self.g.is_sealed(to) {
             return None;
         }
         // What is put into registers in front of the question.
-        let mut now: Vec<(u32, Option<bool>)> = Vec::new();
+        let mut now: Vec<(u32, Told)> = Vec::new();
         let mut pc = to;
         for _ in 0..=BEFORE {
             let is_met = pc != to && self.g.flow.leaders.binary_search(&pc).is_ok();
@@ -59,16 +82,30 @@ impl Walk<'_> {
             }
             let told = |r: u32| match now.iter().rev().find(|(of, _)| *of == r) {
                 Some((_, is)) => *is,
-                None => self.is_told(r),
+                None => self.has_told(r),
+            };
+            let leads = |jumps: bool| match jumps {
+                true => flow::target_of(&d),
+                false => Some(pc + d.width),
             };
             match d.op {
                 Op::TEST | Op::TESTN => {
-                    let jumps = told(d.a)? == (d.op == Op::TEST);
-                    let leads = match jumps {
-                        true => flow::target_of(&d)?,
-                        false => pc + d.width,
+                    let Told::Is(is) = told(d.a) else {
+                        return None;
                     };
-                    return Some((pc, leads));
+                    return Some((pc, leads(is == (d.op == Op::TEST))?));
+                }
+                Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
+                    let (Told::Int(x), Told::Int(y)) = (told(d.a), told(d.b_u)) else {
+                        return None;
+                    };
+                    let jumps = match d.op {
+                        Op::EQJ => x == y,
+                        Op::NEJ => x != y,
+                        Op::LTJ => x < y,
+                        _ => x <= y,
+                    };
+                    return Some((pc, leads(jumps)?));
                 }
                 Op::NOP | Op::STEPS => {}
                 Op::MOV if !self.is_shared(d.a) && !self.is_shared(d.b_u) => {
@@ -76,11 +113,15 @@ impl Walk<'_> {
                     now.push((d.a, is));
                 }
                 Op::NOT if !self.is_shared(d.a) => {
-                    let is = told(d.b_u).map(|is| !is);
+                    let is = match told(d.b_u) {
+                        Told::Is(is) => Told::Is(!is),
+                        _ => Told::Nothing,
+                    };
                     now.push((d.a, is));
                 }
-                Op::LOADNULL => now.push((d.a, Some(false))),
-                Op::LOADBOOL => now.push((d.a, Some(d.b_u != 0))),
+                Op::LOADNULL => now.push((d.a, Told::Is(false))),
+                Op::LOADBOOL => now.push((d.a, Told::Is(d.b_u != 0))),
+                Op::LOADINT => now.push((d.a, Told::Int(i64::from(d.b_s)))),
                 _ => return None,
             }
             pc += d.width;
@@ -88,9 +129,31 @@ impl Walk<'_> {
         None
     }
 
+    /// The jump in the block at `to` and where it leads, if there's nothing else in that.
+    pub(super) fn only_leads_on(&self, to: u32) -> Option<(u32, u32)> {
+        let mut pc = to;
+        loop {
+            let turns = self.g.flow.loop_heads.contains(&pc) || self.g.is_sealed(pc);
+            let is_met = pc != to && self.g.flow.leaders.binary_search(&pc).is_ok();
+            let d = self.g.code.get(pc as usize).copied().flatten()?;
+            let does = matches!(self.g.plan.how(pc), How::Native) && self.is_plain(pc);
+            if turns || is_met || !does {
+                return None;
+            }
+            match d.op {
+                Op::NOP | Op::STEPS => pc += d.width,
+                Op::JMP => {
+                    let on = flow::target_of(&d).filter(|on| *on > pc)?;
+                    return Some((pc, on));
+                }
+                _ => return None,
+            }
+        }
+    }
+
     /// Whether the instruction at `pc` is just that, and no part of what a call in place or a question
     /// about a value's kind makes of it.
-    fn is_plain(&self, pc: u32) -> bool {
+    pub(super) fn is_plain(&self, pc: u32) -> bool {
         let is_its_own = |one: &Spliced| {
             let does_a_part = one.part(pc).is_some() || one.asks_for(pc).is_some();
             !does_a_part && one.begins_to_turn(pc).is_none()
@@ -98,6 +161,35 @@ impl Walk<'_> {
         self.g.flow.names.ended_at(pc).is_none()
             && !self.g.left_out.contains(&pc)
             && self.g.one.is_none_or(is_its_own)
+    }
+
+    /// The way that fills `block` next comes to `to`, where there's nothing but the jump at `jump`, to
+    /// `on`. It makes that by itself: who comes together there forgets what only one of them knows.
+    pub(super) fn jumps_by_itself(
+        &mut self,
+        b: &mut Builder,
+        (to, jump, on): (u32, u32, u32),
+        block: Block,
+    ) -> Made<()> {
+        b.switch_to_block(block);
+        let (from, here) = (self.from, self.here);
+        self.from = to;
+        self.take_steps(b, to);
+        let mut pc = to;
+        while pc < jump {
+            let d = self.instr(pc)?;
+            self.instruction(b, &d)?;
+            pc += d.width;
+        }
+        self.here = jump;
+        let next = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(next);
+        }
+        b.ins().jump(next, &[]);
+        self.comes_to(b, on, next)?;
+        (self.from, self.here) = (from, here);
+        Ok(())
     }
 
     /// The way that fills `block` next comes to `to` and goes on at `leads`, past the question that
@@ -188,6 +280,26 @@ mod tests {
             let f_is = walked(&src, &name, Rule::Loops);
             assert_eq!(asks_a_bool(&f_is), 2, "{f}\n{}", shown(&f_is));
         }
+    }
+
+    /// What a function in place gives is one of three numbers, and each way knows which it brings. So
+    /// nobody compares it with another one behind the call.
+    #[test]
+    fn who_brings_a_number_goes_past_the_comparison_with_it() {
+        let src = "pull sign(x) { if x < 0 { snuff -1 }\nif x > 0 { snuff 1 }\nsnuff 0 }\n\
+             pull counts(xs) {\nroll n = 0\nfor x in xs {\nif sign(x) != 0 { n += 1 }\n\
+             stick is = sign(x)\nif is == -1 { n += 10 } else if is >= 1 { n += 100 }\n}\nsnuff n\n}\n\
+             exhale counts([1, -2, 0])\n";
+        let f = walked(src, "counts", Rule::Loops);
+        let is_read = |v: &Value| matches!(given_by(&f, *v), Step::Read(_));
+        let is = |step: &&Step| match step {
+            Step::Op(Does::IntCmpImm(_, v, -1..=1)) => f.type_of(*v) == Type::I64 && is_read(v),
+            Step::Op(Does::IntCmp(_, v, _)) => f.type_of(*v) == Type::I64 && is_read(v),
+            _ => false,
+        };
+        let compared = on_the_way(&f).filter(is).count();
+        // (The loop compares its index with how many there are.)
+        assert!(compared <= 1, "{compared}\n{}", shown(&f));
     }
 
     /// Four questions about one character are one look at it, also where it's a field.

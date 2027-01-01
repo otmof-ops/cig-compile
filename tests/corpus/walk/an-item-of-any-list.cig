@@ -1,0 +1,71 @@
+# One item of a list by an index that the program says, with no loop around it, where nobody can tell what lists come. What runs out
+# here is the bytecode's, and it makes a list by its items alone: whole numbers, fractions and bools lie as such in it, and anything
+# else as values. So the same function gets one form now and another one with the next call.
+pull first(p) { snuff p[0] }
+pull last(p) { snuff p[-1] }
+pull both(p) { snuff "${p[0]} and ${p[1]}" }
+pull sum(p) { snuff p[0] + p[1] }
+pull of_a_field(o) { snuff o.n[0] }
+pull of_two(o, q) {
+  stick x = o.n[0]
+  snuff [x, q.n[1], o.n[0]]
+}
+# What is read is written, or something else is, and read again.
+pull swaps(p) {
+  stick x = p[0]
+  p[0] = p[1]
+  p[1] = x
+  snuff p
+}
+pull puts(p, v) {
+  p[0] = v
+  snuff [p[0], p.len()]
+}
+pull counts_up(p) {
+  p[0] += 1
+  snuff p[0]
+}
+pull tried(p) {
+  try { snuff p[1] } ashtray e { snuff e.message }
+}
+# The list goes, and so does what was read of it but for its holder.
+pull out_of_a_new_one(x) {
+  stick p = [x, [x]]
+  stick q = p[1]
+  p[1] = null
+  snuff [q[0], p[0]]
+}
+
+exhale first([1, 2]), first([0.5, 1.5]), first([true, false]), first(["a", "b"]), first([null, 1]), first([[1], [2]])
+exhale last([1, 2]), last([0.5, 1.5]), last([true, false]), last(["a", "b"]), last([1, "b"]), last([{a: 1}])
+exhale both([3, 4]), both([2.5, 3.5]), both([false, true]), both([3, 2.5]), both([["x"], null])
+exhale sum([3, 4]), sum([2.5, 3.5]), sum([3, 2.5]), sum(["3", "4"])
+exhale of_a_field({n: [1, 2]}), of_a_field({n: [0.5]}), of_a_field({n: [true]}), of_a_field({n: ["text"]}), of_a_field({m: 1, n: [[1]]})
+stick whole = {n: [1, 2]}
+stick parts = {n: [0.5, 1.5]}
+stick bools = {n: [true, false]}
+stick values = {n: ["a", 2]}
+exhale of_two(whole, parts), of_two(parts, bools), of_two(bools, values), of_two(values, whole), of_two(whole, whole)
+exhale swaps([1, 2]), swaps([0.5, 1.5]), swaps([true, false]), swaps(["a", 2]), swaps([1, 2.5])
+exhale puts([1, 2], 3), puts([1, 2], 0.5), puts([0.5, 1.5], true), puts([true, false], "t"), puts(["a", "b"], 1), puts([1, 2], [3])
+exhale counts_up([1, 2]), counts_up([0.5, 1.5]), counts_up([1, "b"]), counts_up([9007199254740993])
+exhale tried([1]), tried([1, 2]), tried([]), tried([0.5, 2.5]), tried("text"), tried({a: 1}), tried(7)
+exhale out_of_a_new_one(1), out_of_a_new_one("x"), out_of_a_new_one([2])
+
+# The list is another one with each call, and stays what it was.
+stick all = [whole.n, parts.n, bools.n, values.n]
+roll seen = []
+for turn in 0..60 {
+  stick p = all[turn % 4]
+  seen.push(first(p))
+  if turn % 7 == 3 { seen.push(both(p)) }
+  # A raise in every turn: such a loop is the bytecode's before long, and so is what it makes.
+  try {
+    seen.push(of_a_field({n: [turn, turn * 2]}) + of_a_field({n: [turn * 0.5]}))
+    if turn > 2 { cough "turn ${turn}" }
+  } ashtray e {
+    seen.push(of_a_field({n: [e.message, turn]}))
+  }
+}
+exhale seen
+exhale all, whole, parts, bools, values

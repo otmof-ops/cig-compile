@@ -1,0 +1,10 @@
+# A function gathers the numbers above a limit, and no call of it ever finds one.
+pull above(xs, limit) {
+  stick out = []
+  for x in xs { if x > limit { out.push(x) } }
+  snuff out
+}
+stick few = [1, 5, 3, 2]
+roll s = 0
+for turn in 0..10000000 { s += above(few, 7).len() }
+exhale s

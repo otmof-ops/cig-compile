@@ -1,0 +1,9 @@
+# How far two points are from each other, each of them a pair.
+pull distance(p, q) {
+  stick dx = p[0] - q[0]
+  stick dy = p[1] - q[1]
+  snuff dx * dx + dy * dy
+}
+roll s = 0
+for turn in 0..5000000 { s += distance([turn % 100, 3], [5, turn % 77]) % 13 }
+exhale s

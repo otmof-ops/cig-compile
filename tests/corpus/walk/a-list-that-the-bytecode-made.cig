@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Outside of every loop the bytecode makes the lists. One of numbers has them as such then, whatever the functions
+# expect that get it, and the first who can't tell makes it one of values. So what one of them knows of a list may be
+# so on one way and not on another, under one name and not under the other, and before somebody put something in and
+# not behind that.
+stick wholes = [3, 1, 2]
+stick floats = [0.5, 1.5, 2.5]
+stick bools = [true, false, true]
+stick any = [1, "a", 2.5]
+stick none = []
+stick one = [7]
+stick data = json.parse("[4,5,6]")
+stick lists = [wholes, floats, bools, any, one, none, data]
+
+pull weighs(x) { if x == true { snuff 100 }; if x == false { snuff 200 }; if x == "a" { snuff 300 }; snuff x }
+
+# Only one of two ways has looked at the list, and made it one of values.
+pull by_one_way(xs, c) { roll n = 0; if c { for x in xs { n += 1 } }; for x in xs { n += 10 }; snuff n }
+pull by_the_other(xs, c) { roll n = 0; if c { for x in xs { n += 1 } } else { n = 5 }; for x in xs { n += 10 }; snuff n }
+pull length_by_one_way(xs, c) { roll n = 0; if c { for x in xs { n += 1 } }; for i in 0..2 { n = n * 10 + xs.len() }; snuff n }
+pull mapped_by_one_way(xs, c) { roll n = 0; if c { for x in xs { n += 1 } }; snuff [n, xs.map(pack(x) => x), xs.filter(pack(x) => x != null).len()] }
+pull popped_by_one_way(xs, c) { roll n = 0; if c { for x in xs { n += 1 } }; stick last = xs.pop(); snuff [n, last, xs.len(), xs] }
+
+# The same list comes under two names. One reader can't tell how it lies, and the other knows that before the loop.
+pull under_two_names(xs, ys) { roll n = 0; for i in 0..3 { n += weighs(xs[0]); n = n * 10 + ys.len() }; snuff n }
+pull one_goes_over(xs, ys) { roll n = 0; for x in xs { n += weighs(x); for y in ys { n += weighs(y) * 10 } }; snuff n }
+pull one_is_written(xs, ys, v) {
+  roll n = 0
+  for i in 0..3 { stick a = xs[0]; ys[0] = v; n += weighs(a) + weighs(xs[0]) * 10; ys[0] = a }
+  snuff [n, xs, ys]
+}
+
+# These get lists of one kind alone, all of them the program's own. But the same lists go to somebody who gets others as
+# well. So nobody expects numbers of them any more, and the bytecode has made them all the same.
+pull sum_of_wholes(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+pull sum_of_floats(xs) { roll s = 0.0; for x in xs { s += x }; snuff s }
+pull how_many_wholes(xs) { roll n = 0; for i in 0..3 { n = n * 10 + xs.len() }; snuff n }
+pull beside_any(xs, ys) { roll n = 0; for i in 0..3 { n += weighs(xs[0]); n = n * 10 + ys.len() }; snuff n }
+pull around_any(ys, xs) { roll n = 0; for y in ys { n += y; for x in xs { n += 100 } }; snuff n }
+pull mapped_wholes(xs) { roll s = 0; for i in 0..2 { for x in xs.map(pack(x) => x + 1) { s += x }; s += xs.filter(pack(x) => x > 1).len() * 100 }; snuff s }
+
+# And these do expect floats, or quotients, which are floats mostly.
+pull floats_from_the_end(xs) {
+  roll s = 0.0
+  for i in 0..2 {
+    s += xs[-1] + xs[-2] * 10
+    try { s += xs[-4] * 100 } ashtray { s += 3000 }
+    try { s += xs[-5] * 100 } ashtray { s += 4000 }
+  }
+  snuff s
+}
+pull quotients_from_the_end(xs) {
+  roll s = 0.0
+  for i in 0..2 {
+    s += xs[-1] + xs[-3] * 10
+    try { s += xs[-4] * 100 } ashtray { s += 3000 }
+    try { s += xs[-5] * 100 } ashtray { s += 4000 }
+  }
+  snuff s
+}
+pull a_quotient_is_written(xs, ys, v) {
+  roll s = 0
+  for i in 0..3 { stick a = xs[0]; ys[0] = v; s += a + xs[0] * 10; ys[0] = a }
+  snuff [s, xs, ys]
+}
+
+# Who gets lists of the program's own alone, and who gets those out of data as well.
+pull only_own(xs) { roll n = 0; for x in xs { n += 1 }; for i in 0..xs.len() { n += weighs(xs[i]) * 10 }; snuff n }
+pull or_data(xs) { roll n = 0; for x in xs { n += weighs(x) }; snuff n }
+
+# An index that counts from the end, and past the beginning.
+pull from_the_end(xs) {
+  roll n = 0
+  for i in 0..2 {
+    try { n += weighs(xs[-1]) } ashtray { n += 1000 }
+    try { n += weighs(xs[-3]) * 10 } ashtray { n += 2000 }
+    try { n += weighs(xs[-4]) * 100 } ashtray { n += 3000 }
+    try { n += weighs(xs[-8]) * 100 } ashtray { n += 4000 }
+  }
+  snuff n
+}
+
+# It's empty when somebody looks at it, and gets its first item in a turn of the loop behind that. Who puts it in is too long
+# to lie in place, and has caught an error in front of the push. So the bytecode does that.
+pull puts_late(xs, v) {
+  roll n = 0
+  if xs.len() > 900 { n = n * 3 - 0; n = n + xs.len() }
+  if xs.len() > 901 { n = n * 3 - 1; n = n + xs.len() }
+  if xs.len() > 902 { n = n * 3 - 2; n = n + xs.len() }
+  if xs.len() > 903 { n = n * 3 - 3; n = n + xs.len() }
+  if xs.len() > 904 { n = n * 3 - 4; n = n + xs.len() }
+  if xs.len() > 905 { n = n * 3 - 5; n = n + xs.len() }
+  if xs.len() > 906 { n = n * 3 - 6; n = n + xs.len() }
+  if xs.len() > 907 { n = n * 3 - 7; n = n + xs.len() }
+  if xs.len() > 908 { n = n * 3 - 8; n = n + xs.len() }
+  if xs.len() > 909 { n = n * 3 - 9; n = n + xs.len() }
+  if xs.len() > 910 { n = n * 3 - 10; n = n + xs.len() }
+  if xs.len() > 911 { n = n * 3 - 11; n = n + xs.len() }
+  if xs.len() > 912 { n = n * 3 - 12; n = n + xs.len() }
+  if xs.len() > 913 { n = n * 3 - 13; n = n + xs.len() }
+  if xs.len() > 914 { n = n * 3 - 14; n = n + xs.len() }
+  if xs.len() > 915 { n = n * 3 - 15; n = n + xs.len() }
+  try { cough "no" } ashtray e { xs.push(v) }
+  snuff n
+}
+pull looked_at_first(xs, v) { roll n = 0; for x in xs { n += 1 }; for i in 0..3 { n = n * 10 + xs.len(); puts_late(xs, v) }; snuff [n, xs] }
+pull looked_at_in_turns(xs, v) { roll n = 0; for k in 0..2 { for x in xs { n += 1 }; for i in 0..2 { n = n * 10 + xs.len(); for x in xs { n += 1 }; puts_late(xs, v) } }; snuff [n, xs] }
+
+# A bool has one byte in a list of bools, and the others lie beside it.
+pull turned(xs, at, v) { for i in 0..2 { xs[at] = v }; snuff xs }
+
+# A copy lies as the list does that it's from.
+pull all_of(xs) {
+  snuff [by_one_way(xs.slice(0), true), by_one_way(xs.slice(0), false), by_the_other(xs.slice(0), true), by_the_other(xs.slice(0), false),
+    length_by_one_way(xs.slice(0), true), length_by_one_way(xs.slice(0), false), mapped_by_one_way(xs.slice(0), true), mapped_by_one_way(xs.slice(0), false),
+    popped_by_one_way(xs.slice(0), true), popped_by_one_way(xs.slice(0), false), from_the_end(xs.slice(0)), or_data(xs.slice(0))]
+}
+exhale all_of(wholes)
+exhale all_of(floats)
+exhale all_of(bools)
+exhale all_of(any)
+exhale all_of(one)
+exhale all_of(none)
+exhale all_of(data)
+exhale by_one_way([3, 1, 2], false), by_one_way([0.5, 1.5], false), by_the_other([3, 1, 2], true), by_the_other([true], true)
+exhale only_own([3, 1, 2]), only_own([0.5, 1.5]), only_own([true, false]), only_own([1, "a"]), only_own([])
+# (Each has a name of its own. What is in a variable once may come to all who get that one.)
+stick l1 = [3, 1, 2]
+exhale under_two_names(l1, l1), only_own(l1)
+stick l2 = [0.5, 1.5]
+exhale under_two_names(l2, l2), one_goes_over(l2, l2)
+stick l3 = [true, false]
+exhale one_goes_over(l3, l3), under_two_names(l3, l3)
+stick l4 = [3, 1, 2]
+exhale one_goes_over(l4, l4), one_goes_over(json.parse("[1,2]"), l4), one_goes_over(l4, json.parse("[1,2]")), one_goes_over([7, 8], l4)
+stick l5 = [0.5, 1.5, 2.5]
+exhale one_is_written(l5, l5, 7), one_is_written(l5, l5, 0.25), one_is_written(l5, [1], 9)
+stick l6 = [256 / 1024, 512 / 1024]
+exhale one_is_written(l6, l6, 7), one_is_written(l6, l6, 0.25)
+stick l7 = [1, 2]
+exhale one_is_written(l7, l7, 0.25), one_is_written(l7, l7, 7), one_is_written(json.parse("[1,2]"), l7, 5)
+exhale looked_at_first([], 1), looked_at_first([], 2.5), looked_at_first([], "a"), looked_at_first(json.parse("[]"), 1), looked_at_first([5], 1)
+exhale looked_at_in_turns([], 1), looked_at_in_turns([], true), looked_at_in_turns(json.parse("[]"), 2.5), looked_at_in_turns([5], 1)
+exhale turned([true, true, true, true, true, true, true, true, true, true], 0, false), turned([false, false, false, false, false, false, false, false, false], 1, true)
+exhale turned([true, false, true], -1, false), turned([true, false, true], 1, 5), turned([1, 2, 3], 1, true)
+
+stick l8 = [3, 1, 2]
+exhale sum_of_wholes(l8), sum_of_wholes([7, 8]), how_many_wholes(l8), or_data(l8)
+stick l9 = [4, 5]
+exhale how_many_wholes(l9), mapped_wholes(l9), or_data(l9), sum_of_wholes(l9)
+stick l10 = [3, 1, 2]
+exhale beside_any(l10, l10), or_data(l10)
+stick l11 = [6, 7]
+exhale around_any(l11, l11), around_any([1, 2], json.parse("[1,2]")), or_data(l11)
+stick l12 = [0.5, 1.5]
+exhale sum_of_floats(l12), sum_of_floats([0.5]), or_data(l12)
+exhale floats_from_the_end([0.5, 1.5, 2.5]), floats_from_the_end([0.25, 8.5])
+stick l13 = [256 / 1024, 512 / 1024, 1536 / 1024]
+exhale a_quotient_is_written(l13, l13, 7 / 1024), a_quotient_is_written(l13, l13, 2048 / 1024), a_quotient_is_written(l13, [3 / 1024], 1024 / 1024)
+exhale quotients_from_the_end([1 / 1024, 2 / 1024, 3 / 1024]), quotients_from_the_end([1024 / 1024, 1 / 1024, 2048 / 1024])
+
+# And in a loop.
+for turn in 0..3 {
+  for xs in lists { exhale all_of(xs) }
+  stick both = [[3, 1, 2], [0.5, 1.5], [true, false], [1, "a"]][turn % 4]
+  exhale under_two_names(both, both), one_goes_over(both, both), one_is_written(both, both, [7, 0.25, true][turn]), only_own(both)
+  exhale a_quotient_is_written([turn / 1024, 1 / 1024], [5 / 1024], 1024 / 1024), floats_from_the_end([turn * 0.5, 1.5]), sum_of_wholes([turn, 2]), quotients_from_the_end([turn / 1024, 1024 / 1024, 5 / 1024])
+  exhale looked_at_first([], turn), looked_at_in_turns([], turn * 0.5), turned([true, true, true, true, true, true, true, true, true], turn, false)
+}

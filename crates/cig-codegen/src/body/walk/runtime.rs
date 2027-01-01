@@ -360,6 +360,7 @@ impl Walk<'_> {
         if own.iter().any(|d| may_run_others(self.g.f, d)) {
             let shared: BTreeSet<u32> = self.shared_ups();
             self.picture.forget(|up| shared.contains(&up));
+            self.picture.walks.retain(|over| !over.may_be_made_plain);
         } else if own
             .iter()
             .any(|d| matches!(d.op, Op::SETFIELD | Op::SETINDEX))

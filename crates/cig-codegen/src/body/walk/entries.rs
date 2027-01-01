@@ -300,7 +300,7 @@ impl Walk<'_> {
 
     /// The same where the function that the block is of says it, and none at all
     /// where not.
-    fn known_to_start(&self, pc: u32, r: u32) -> Kinds {
+    pub(super) fn known_to_start(&self, pc: u32, r: u32) -> Kinds {
         let ty = self.g.types.before(pc).get(r as usize).copied();
         if let Some(kinds) = ty.and_then(kinds_of_type) {
             return kinds;

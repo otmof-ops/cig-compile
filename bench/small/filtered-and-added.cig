@@ -1,0 +1,5 @@
+# Those of four numbers that are above a limit, and a loop that adds them up.
+stick xs = [5, 3, 9, 1]
+roll s = 0
+for turn in 0..4000000 { for x in xs.filter(pack(x) => x > turn % 10) { s += x } }
+exhale s

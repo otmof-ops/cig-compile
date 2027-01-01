@@ -85,11 +85,8 @@ impl Walk<'_> {
         };
         // (One way out does for both questions.)
         if leaves {
-            let list = self.ask_list(b, held);
-            let is_long = b
-                .ins()
-                .icmp_imm_s(IntCC::SignedGreaterThan, list.len, MOST_WALKED);
-            self.leave_if(b, is_long, d.pc, true);
+            let is_no_walk = self.is_no_walk(b, d.pc, held);
+            self.leave_if(b, is_no_walk, d.pc, true);
             self.is_seen_as(d.a, What::Block(value::LIST, held));
         }
         // What nobody reads any more goes here, and what an earlier walk left in the places of
@@ -110,30 +107,77 @@ impl Walk<'_> {
         if leaves {
             return Ok(());
         }
-        let list = self.ask_list(b, held);
-        let (few, many) = (b.create_block(), b.create_block());
-        let fits = b
-            .ins()
-            .icmp_imm_s(IntCC::SignedLessThanOrEqual, list.len, MOST_WALKED);
-        b.ins().brif(fits, few, many);
-        self.comes_to(b, target, many)?;
-        self.comes_to(b, d.pc + d.width, few)?;
+        let (walks, calls) = (b.create_block(), b.create_block());
+        let is_no_walk = self.is_no_walk(b, d.pc, held);
+        b.ins().brif(is_no_walk, calls, walks);
+        self.comes_to(b, target, calls)?;
+        self.comes_to(b, d.pc + d.width, walks)?;
         self.filled = true;
         Ok(())
     }
 
-    /// The list that a walk over the one in register `of` makes: with nothing in it, and room
-    /// for as many items as that has. Of those that `filter` finds there may be few, so it
+    /// Whether the list at `held`, which the walk at `pc` is about to go over, has too many items for
+    /// it, or has them in another form than the walk expects. A list that nobody can tell about is
+    /// made one of values here.
+    ///
+    /// So the walk itself asks for nothing of that any more ([`Walk::next_item`]). Only one that mostly
+    /// has floats takes a list of either form.
+    fn is_no_walk(&mut self, b: &mut Builder, pc: u32, held: Value) -> Value {
+        let lie = self.lies_at(pc);
+        if matches!(lie, Lie::Open | Lie::Unknown) {
+            self.as_values(b, held);
+        }
+        let len = self.length_for_a_walk(b, pc, held);
+        let is_long = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, len, MOST_WALKED);
+        if matches!(lie, Lie::Mostly(_)) || self.has_only_values(held) {
+            return is_long;
+        }
+        let others = Self::other_length(b, held, self.form_of(pc, held));
+        let others = b.ins().icmp_imm_s(IntCC::NotEqual, others, 0);
+        b.ins().bor(is_long, others)
+    }
+
+    /// How many items a walk at `pc` finds in the list at `held`.
+    fn length_for_a_walk(&mut self, b: &mut Builder, pc: u32, held: Value) -> Value {
+        match self.lies_at(pc) {
+            Lie::Mostly(_) if !self.has_only_values(held) => self.whole_length(b, held),
+            _ => self.ask_list_as(b, held, self.form_of(pc, held)).len,
+        }
+    }
+
+    /// The form that a walk's list is filled in, whose builtin is called at this pc of that function. All
+    /// that the builtin's function gives may be of one kind, for all that the program shows, or all
+    /// that `filter` goes over. Then the list is made for numbers of this kind, and each goes where
+    /// it belongs at once. If the function gives something else the body leaves with what there is so
+    /// far, and the builtin has the rest.
+    ///
+    /// Any other list gets values, and so does a copy. The runtime looks through those where the walk is
+    /// over ([`Walk::ends_a_walk`]).
+    pub(super) fn filled_as(&self, call: Option<(u32, u32)>, filters: bool) -> Form {
+        let lie = call.and_then(|(func, pc)| match filters {
+            true => Some(self.g.reach.lies(func, pc)),
+            false => self.g.reach.makes(func, pc),
+        });
+        match lie {
+            Some(Lie::One(kinds)) => Form::of(kinds),
+            _ => Form::Values,
+        }
+    }
+
+    /// The list of this form that a walk over the one in register `of` makes: with nothing in it, and
+    /// room for as many items as that has. Of those that `filter` finds there may be few, so it
     /// has the room there is in the list's own block at most.
     pub(super) fn makes_for_a_walk(
         &mut self,
         b: &mut Builder,
         d: &DecodedInstr,
         of: u32,
-        filters: bool,
+        (form, filters): (Form, bool),
     ) -> Made<()> {
         let held = self.as_one(b, d.pc, of, value::LIST)?;
-        let len = self.ask_list(b, held).len;
+        let len = self.length_for_a_walk(b, d.pc, held);
         let room = match filters {
             false => len,
             true => {
@@ -143,13 +187,27 @@ impl Walk<'_> {
             }
         };
         let room = b.ins().ireduce(types::I32, room);
-        let made = self.helper(b, HLP_NEW_LIST, self.made_sig, &[room]);
+        let made = match form.kind() {
+            None => self.helper(b, HLP_NEW_LIST, self.made_sig, &[room]),
+            Some(kind) => {
+                let kind = b.ins().iconst(types::I32, i64::from(kind));
+                self.helper(b, HLP_NEW_FLAT, self.flat_sig, &[kind, room])
+            }
+        };
         let next = d.pc + d.width;
         self.gets(b, next, d.a, What::Block(value::LIST, made), Kinds::LIST);
         let items = b.ins().load(ADDRESS, made, LIST_ITEMS);
         let len = self.int(b, 0);
         let block = made;
-        self.picture.lists.push(List { block, items, len });
+        if form == Form::Values {
+            self.is_one_of_values(made);
+        }
+        self.picture.lists.push(List {
+            block,
+            form,
+            items,
+            len,
+        });
         self.made.insert(made);
         Ok(())
     }
@@ -162,7 +220,7 @@ impl Walk<'_> {
         &mut self,
         b: &mut Builder,
         d: &DecodedInstr,
-        filters: bool,
+        (form, filters): (Form, bool),
     ) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
         // Behind this the turn ends, and nobody can leave any more.
@@ -179,8 +237,11 @@ impl Walk<'_> {
         }
         let made = self.as_one(b, pc, d.a, value::LIST)?;
         self.look_if_unseen(b, d.b_u)?;
-        let what = self.what(d.b_u)?;
-        let list = self.ask_list(b, made);
+        let what = match form.tag() {
+            None => self.what(d.b_u)?,
+            Some(tag) => What::of(tag, self.as_one(b, pc, d.b_u, tag)?),
+        };
+        let list = self.ask_list_as(b, made, form);
         let len = b.ins().iadd_imm_s(list.len, 1);
         let grown = match filters {
             false => None,
@@ -212,10 +273,13 @@ impl Walk<'_> {
             }
         };
         self.holds_too(b, next, Some(d.b_u), what);
-        let far = b.ins().imul_imm_s(list.len, value::SIZE as i64);
+        let far = b.ins().imul_imm_s(list.len, form.size());
         let at = b.ins().iadd(list.items, far);
-        self.put(b, what, at, 0);
-        b.ins().store(len, made, LIST_LEN);
+        match (form, payload(what)) {
+            (Form::Values, _) | (_, None) => self.put(b, what, at, 0),
+            (_, Some(number)) => b.ins().store(number, at, 0),
+        }
+        Self::says_length(b, made, form, len);
         let items = match grown {
             None => list.items,
             Some((items, on)) => {
@@ -227,7 +291,12 @@ impl Walk<'_> {
         };
         self.picture.lists.retain(|known| known.block != made);
         let block = made;
-        self.picture.lists.push(List { block, items, len });
+        self.picture.lists.push(List {
+            block,
+            form,
+            items,
+            len,
+        });
         Ok(())
     }
 
@@ -243,10 +312,35 @@ impl Walk<'_> {
     }
 
     /// The walk is over: the list that was made goes to where the call leaves it, with the
-    /// one holder that it has.
-    pub(super) fn ends_a_walk(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+    /// one holder that it has. The builtin is `filter` if it `filters`, and else `map`. If it's neither,
+    /// this is a copy of a list, and the function is about to walk over it.
+    pub(super) fn ends_a_walk(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        filters: Option<bool>,
+    ) -> Made<()> {
         let next = d.pc + d.width;
         let made = self.as_one(b, d.pc, d.b_u, value::LIST)?;
+        // All that a list of values has may be numbers of one kind by now, or bools. Then they lie in
+        // it as such from here on ([`cig_native::Helpers::settles`]).
+        // Not if somebody reads such a list with others, who takes it for one of values.
+        let call = self.whose_lists(d.pc);
+        let lie = match filters {
+            Some(false) => self.g.reach.makes(call.0, call.1).unwrap_or(Lie::Open),
+            _ => self.lies_at(d.pc),
+        };
+        let is_filled = |filters: bool| self.filled_as(Some(call), filters) != Form::Values;
+        match lie {
+            Lie::Unknown | Lie::Mostly(_) if filters.is_none() => {}
+            _ if filters.is_some_and(is_filled) => {}
+            Lie::Values | Lie::Open => {}
+            Lie::One(_) | Lie::Unknown => self.settles(b, made, None),
+            Lie::Mostly(_) | Lie::Met(_) => self.settles(b, made, Self::named_by(lie).tag()),
+        }
+        // Nobody else had it up to here, and the walk may have found nothing for it: one over nothing
+        // had it made with no memory.
+        self.picture.may_be_empty(made);
         let what = What::Block(value::LIST, made);
         self.holds_too(b, next, Some(d.b_u), what);
         self.gets(b, next, d.a, what, Kinds::LIST);

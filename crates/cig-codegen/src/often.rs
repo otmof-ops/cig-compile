@@ -82,9 +82,16 @@ impl<'f> Functions<'f> {
         }
     }
 
+    /// The same, where nobody ran: that profile says which types the program declares. So a place
+    /// of which it says nothing isn't one that no run came to.
+    pub(crate) fn if_declared(mut self, is_declared: bool) -> Functions<'f> {
+        self.left.nobody_ran(is_declared);
+        self
+    }
+
     /// Whether it's `profile` that they were told of, or one that says the same.
     pub(crate) fn are_after(&self, profile: Option<&Profile>) -> bool {
-        self.left == Left::of(profile)
+        self.left.is_of(profile)
     }
 
     /// `None` where one does not decode.

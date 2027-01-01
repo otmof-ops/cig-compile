@@ -1,0 +1,30 @@
+# The same with a list that lies in a list.
+stick held = []
+
+# Puts other lists into the record that its caller has, and raises.
+pull changes_it() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 6]
+  o.all[0] = [o.n[0], 7]
+  cough "changed ${o.n[0]}"
+}
+
+pull reads(o) {
+  stick all = o.all
+  roll a = len(all[0])
+  try {
+    a += o.size()
+  } ashtray {
+    a += len(all[0]) * 10
+  }
+  snuff a + all[0][0]
+}
+
+roll s = 0
+for i in 0..500000 {
+  stick o = {n: [i], all: [[i, i]], size: changes_it}
+  while held.len() > 0 { held.pop() }
+  held.push(o)
+  s += reads(o)
+}
+exhale s

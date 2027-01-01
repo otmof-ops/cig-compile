@@ -1,0 +1,7 @@
+# A record with a pair and a list of three.
+roll s = 0
+for turn in 0..3000000 {
+  stick o = {at: [turn, 1], n: [0.5, 1.5, 2.5]}
+  s += o.at[0] + o.n[1]
+}
+exhale s

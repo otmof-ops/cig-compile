@@ -1,0 +1,7 @@
+# Two rows of two numbers are made and added up.
+roll s = 0
+for turn in 0..3000000 {
+  stick g = [[1, 2], [3, turn]]
+  for row in g { for x in row { s += x } }
+}
+exhale s

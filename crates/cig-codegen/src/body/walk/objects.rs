@@ -4,6 +4,7 @@
 //! Lists, maps and texts: items, fields and lengths.
 
 use super::*;
+use cig_native::layout::NO_ITEM;
 
 // Nothing whose tag comes before a map's has a function of its own under a name.
 const _: () = assert!(value::NULL < value::MAP && value::BOOL < value::MAP);
@@ -12,6 +13,15 @@ const _: () = assert!(value::STR < value::MAP && value::LIST < value::MAP);
 
 /// So many fields are remembered at the most.
 const REMEMBERED: usize = 256;
+
+/// What becomes of an index that names no item of a list ([`Walk::item_of_any`]).
+#[derive(Clone, Copy)]
+enum Missing {
+    /// The body leaves: the bytecode has an error there.
+    Leaves,
+    /// It counts up from the first item, and the code goes on here behind the last.
+    GoesTo(Block),
+}
 
 /// Whether the list has as many items as there is room for where they lie. Its length is never more
 /// than four bytes say, which is what the room has.
@@ -401,25 +411,376 @@ impl Walk<'_> {
         Ok(Some(at))
     }
 
+    /// How the lists lie that the instruction at `pc` looks into, as far as anybody can say
+    /// ([`crate::reach::Reach::lies`]). It's a guess in each case: every access asks how many items a
+    /// list has in the form that it expects, and one in another form has none.
+    pub(super) fn lies_at(&self, pc: u32) -> Lie {
+        let (func, at) = self.whose_lists(pc);
+        self.g.reach.lies(func, at)
+    }
+
+    /// The function that the instruction at `pc` is of, and where it stands there. What does a part of
+    /// a builtin's walk stands where that is called.
+    pub(super) fn whose_lists(&self, pc: u32) -> (u32, u32) {
+        let walks_for = self.g.one.and_then(|one| one.walks_for(pc));
+        let at = walks_for.unwrap_or_else(|| self.g.at(pc).pc);
+        (self.g.function_at(pc), at)
+    }
+
+    /// The form that the instruction at `pc` expects. Who comes to a second version with a list that
+    /// mostly has floats has met one that hasn't, more often than not.
+    pub(super) fn form_at(&self, pc: u32) -> Form {
+        match self.lies_at(pc) {
+            Lie::Mostly(_) if self.is_aside || self.is_general => Form::Values,
+            lie => Self::named_by(lie),
+        }
+    }
+
+    /// The same of the list at `block`. One that is known to have values has them, whatever the runs saw
+    /// of those that came: nobody makes a list one of values in a run that is recorded, and machine code
+    /// may have done so with this one a moment ago.
+    pub(super) fn form_of(&self, pc: u32, block: Value) -> Form {
+        match self.has_only_values(block) {
+            true => Form::Values,
+            false => self.form_at(pc),
+        }
+    }
+
+    /// The same of the list in register `list`.
+    fn form_in(&self, pc: u32, list: u32) -> Form {
+        match self.has_a_plain_list(list) {
+            true => Form::Values,
+            false => self.form_at(pc),
+        }
+    }
+
+    /// Whether register `list` has a list that is known to be one of values.
+    fn has_a_plain_list(&self, list: u32) -> bool {
+        let what = self.picture.regs[list as usize].what;
+        matches!(what, What::Block(value::LIST, block) if self.has_only_values(block))
+    }
+
+    /// The form that goes by this.
+    pub(super) fn named_by(lie: Lie) -> Form {
+        match lie {
+            Lie::One(kinds) | Lie::Mostly(kinds) | Lie::Met(kinds) => Form::of(kinds),
+            Lie::Values | Lie::Open | Lie::Unknown => Form::Values,
+        }
+    }
+
+    /// The forms in which the instruction at `pc` looks for an item of the list at `block` by itself where
+    /// it takes whatever list comes, and the likelier one first. A list that has its items in none of
+    /// these is made one of values there, for good.
+    fn forms_of(&self, pc: u32, block: Value) -> Vec<Form> {
+        if self.has_only_values(block) {
+            return vec![Form::Values];
+        }
+        let first = self.form_at(pc);
+        let second = match first {
+            Form::Values => Self::named_by(self.lies_at(pc)),
+            _ => Form::Values,
+        };
+        let mut all = vec![first, second];
+        all.dedup();
+        all
+    }
+
+    /// Whether nobody can say how a list lies that comes to the instruction at `pc`, and it's made one
+    /// of values there ([`Walk::as_values`]).
+    pub(super) fn is_open(&self, pc: u32) -> bool {
+        self.lies_at(pc) == Lie::Open
+    }
+
+    /// Whether every list that comes there lies in the form that's expected, for all that the program
+    /// shows, or is made to. Of any other a loop can't know in front whether it has items at all.
+    pub(super) fn is_said(&self, pc: u32) -> bool {
+        matches!(self.lies_at(pc), Lie::One(_) | Lie::Values | Lie::Open)
+    }
+
+    /// The form of the list that the instruction at `pc` makes, by all that it gets later. `None`
+    /// where it gets nothing, and where the runs say of it what nobody can.
+    pub(super) fn form_to_come(&self, pc: u32) -> Option<Form> {
+        let (func, at) = self.whose_lists(pc);
+        match self.g.reach.makes(func, at)? {
+            Lie::One(kinds) | Lie::Mostly(kinds) | Lie::Met(kinds) => Some(Form::of(kinds)),
+            Lie::Values | Lie::Open => Some(Form::Values),
+            Lie::Unknown => None,
+        }
+    }
+
+    /// How the list lies that `d` leaves in its register, by the next instruction that looks into that,
+    /// for a loop's head. And whether that one makes it one of values.
+    pub(super) fn form_behind(&self, d: &DecodedInstr) -> (Form, bool) {
+        let mut at = d.pc + d.width;
+        while let Some(next) = self.g.code.get(at as usize).copied().flatten() {
+            let list = match next.op {
+                Op::GETINDEX => next.b_u,
+                Op::SETINDEX => next.a,
+                _ => u32::MAX,
+            };
+            if list == d.a {
+                return (self.form_at(next.pc), self.is_open(next.pc));
+            }
+            if typed::writes(&next).regs.iter().any(|(r, _)| *r == d.a) {
+                break;
+            }
+            let goes = self.g.flow.succs.get(&next.pc);
+            if goes.is_none_or(|to| to[..] != [next.pc + next.width]) {
+                break;
+            }
+            at = next.pc + next.width;
+        }
+        (Form::Values, false)
+    }
+
+    /// How many items the list at `block` has, if they lie in this form, and zero if not.
+    pub(super) fn length_as(b: &mut Builder, block: Value, form: Form) -> Value {
+        match form {
+            Form::Values => b.ins().load(types::I64, block, form.length()),
+            _ => b.ins().uload32(block, form.length()),
+        }
+    }
+
+    /// It has so many from here on.
+    pub(super) fn says_length(b: &mut Builder, block: Value, form: Form, len: Value) {
+        let len = match form {
+            Form::Values => len,
+            _ => b.ins().ireduce(types::I32, len),
+        };
+        b.ins().store(len, block, form.length());
+    }
+
+    /// The list at `block`, as one whose items are values.
     pub(super) fn ask_list(&mut self, b: &mut Builder, block: Value) -> List {
-        let known = self.picture.lists.iter().find(|list| list.block == block);
+        self.ask_list_as(b, block, Form::Values)
+    }
+
+    /// The same as one of that form: it has no items where it has another.
+    pub(super) fn ask_list_as(&mut self, b: &mut Builder, block: Value, form: Form) -> List {
+        let is = |list: &&List| (list.block, list.form) == (block, form);
+        let known = self.picture.lists.iter().find(is);
         if let Some(known) = known.copied() {
             if self.g.audits {
                 let items = b.ins().load(ADDRESS, block, LIST_ITEMS);
-                let len = b.ins().load(types::I64, block, LIST_LEN);
+                let len = Self::length_as(b, block, form);
                 let moved = b.ins().icmp(IntCC::NotEqual, items, known.items);
                 let other = b.ins().icmp(IntCC::NotEqual, len, known.len);
                 let wrong = b.ins().bor(moved, other);
                 self.is_so(b, wrong);
+                if self.has_only_values(block) {
+                    let wrong = Self::has_numbers(b, block);
+                    self.is_so(b, wrong);
+                }
             }
             return known;
         }
         self.nobody_borrows(b, block);
-        let items = b.ins().load(ADDRESS, block, LIST_ITEMS);
-        let len = b.ins().load(types::I64, block, LIST_LEN);
-        let list = List { block, items, len };
+        let list = List {
+            block,
+            form,
+            items: b.ins().load(ADDRESS, block, LIST_ITEMS),
+            len: Self::length_as(b, block, form),
+        };
         self.picture.lists.push(list);
         list
+    }
+
+    /// Whether the list at `block` has its memory for numbers or bools as such, and so none for
+    /// values.
+    fn has_numbers(b: &mut Builder, block: Value) -> Value {
+        let busy = b.ins().load(types::I32, block, BUSY);
+        b.ins()
+            .icmp_imm_s(IntCC::Equal, busy, i64::from(block::FLAT))
+    }
+
+    /// The list at `block` is one of values from here on. If it isn't yet the runtime makes it one, for
+    /// good ([`cig_native::Helpers::made_plain`]).
+    ///
+    /// This is what an instruction does that nobody can tell how its lists lie ([`Lie::Open`]):
+    /// once for each list, in front of a loop or in a block's second version. So the code that
+    /// runs is what it is for a list of values.
+    pub(super) fn as_values(&mut self, b: &mut Builder, block: Value) {
+        if self.has_only_values(block) {
+            return;
+        }
+        let has_numbers = Self::has_numbers(b, block);
+        let [makes, on] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(makes);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(has_numbers, makes, on);
+        b.switch_to_block(makes);
+        let none = b.ins().iconst(types::I32, 0);
+        self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &[block, none]);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.some_list_was_made_plain();
+        // (It may have nothing in it, and no memory for that.)
+        self.picture.has_only_values(block, false);
+    }
+
+    /// Any list that is known may be the one that was made a list of values, under another name, but
+    /// for those that were some before.
+    fn some_list_was_made_plain(&mut self) {
+        let known = |block: Value| self.picture.plain.iter().any(|known| known.block == block);
+        let lists = std::mem::take(&mut self.picture.lists);
+        self.picture.lists = lists.into_iter().filter(|list| known(list.block)).collect();
+        self.picture.items.retain(|item| item.form == Form::Values);
+        self.picture.walks.retain(|over| !over.may_be_made_plain);
+    }
+
+    /// Some list was made one of values on this way, which seldom runs, and it may be any of those
+    /// that are known, under another name. Where variables say how a list lies they say it anew
+    /// here, so all ways that come together behind this know it still. What else is known of one is
+    /// forgotten on all of them, and that a loop's list lies as the loop expects.
+    fn says_lists_anew(&mut self, b: &mut Builder) {
+        let mut lists = std::mem::take(&mut self.picture.lists);
+        lists.retain(|list| {
+            if self.has_only_values(list.block) {
+                return true;
+            }
+            let var = |v: Value| self.vars.get(&v.index()).copied();
+            let (Some(items), Some(len)) = (var(list.items), var(list.len)) else {
+                return false;
+            };
+            let now = b.ins().load(ADDRESS, list.block, LIST_ITEMS);
+            b.def_var(items, now);
+            let now = Self::length_as(b, list.block, list.form);
+            b.def_var(len, now);
+            true
+        });
+        self.picture.lists = lists;
+        self.picture.items.retain(|item| item.form == Form::Values);
+        self.picture.walks.retain(|over| !over.may_be_made_plain);
+        // (These go by how many there were.)
+        self.picture.inside.clear();
+        self.picture.most = None;
+    }
+
+    /// Whether the list at `block` is known to be one of values, whether it has any or not.
+    pub(super) fn has_only_values(&self, block: Value) -> bool {
+        self.picture.is_plain(block).is_some()
+    }
+
+    /// The list at `block` has values, or memory for some. So it's one of these for good.
+    pub(super) fn is_one_of_values(&mut self, block: Value) {
+        self.picture.has_only_values(block, true);
+    }
+
+    /// Where the items lie of the list at `block`, and which of them `index` names, in the second
+    /// version of a block where nobody can tell how the list lies. One that has numbers has no
+    /// such value, and is made a list of values then. The body leaves at `pc` where there is no
+    /// such item ([`Walk::at_either_end`]).
+    fn finds_a_value(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (block, index): (Value, Value),
+    ) -> (Value, Value) {
+        let list = self.ask_list(b, block);
+        if self.has_only_values(block) {
+            let within = self.at_either_end(b, pc, (index, list.len), false);
+            self.is_one_of_values(block);
+            return (list.items, within);
+        }
+        let (items, at) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
+        b.def_var(items, list.items);
+        b.def_var(at, index);
+        let [other, on] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, list.len);
+        b.ins().brif(inside, on, other);
+        b.switch_to_block(other);
+        let was = self.picture.clone();
+        self.as_values(b, block);
+        let now = self.ask_list(b, block);
+        let within = self.at_either_end(b, pc, (index, now.len), false);
+        b.def_var(items, now.items);
+        b.def_var(at, within);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture = was;
+        self.some_list_was_made_plain();
+        self.is_one_of_values(block);
+        // (How many there are would have to be in hand here, only for whoever asks again.)
+        self.picture.lists.retain(|list| list.block != block);
+        (b.use_var(items), b.use_var(at))
+    }
+
+    /// The item of a list, as [`Walk::read`] has it. One that isn't a value is of the kind that
+    /// the list's form says.
+    pub(super) fn read_item(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        item: &Item,
+        likely: Kinds,
+        holds: Holds,
+    ) -> What {
+        match item.form.tag() {
+            None => self.read(b, pc, item.at, likely, holds),
+            Some(tag) => {
+                let v = b.ins().load(type_of(tag), item.at, 0);
+                What::of(tag, v)
+            }
+        }
+    }
+
+    /// How many items the list at `block` has, however they lie. At most one of its lengths isn't
+    /// zero ([`cig_native::block`]).
+    pub(super) fn whole_length(&mut self, b: &mut Builder, block: Value) -> Value {
+        self.nobody_borrows(b, block);
+        let values = Self::length_as(b, block, Form::Values);
+        let others = Self::other_length(b, block, Form::Values);
+        b.ins().iadd(values, others)
+    }
+
+    /// The same, where it's likely to have this form. One with nothing in it as this looks at it may
+    /// have its items another way.
+    fn length_of_list(&mut self, b: &mut Builder, block: Value, form: Form) -> Value {
+        let list = self.ask_list_as(b, block, form);
+        if form == Form::Values && self.has_only_values(block) {
+            return list.len;
+        }
+        let len = b.declare_var(types::I64);
+        b.def_var(len, list.len);
+        let [other, on] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(list.len, on, other);
+        b.switch_to_block(other);
+        let others = Self::other_length(b, block, form);
+        b.def_var(len, others);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        let len = b.use_var(len);
+        self.lengths.insert(len.index(), list.len);
+        len
+    }
+
+    /// The same of a list that has no items of this form.
+    pub(super) fn other_length(b: &mut Builder, block: Value, form: Form) -> Value {
+        Self::length_but_as(b, block, &[form])
+    }
+
+    /// The same of one that has none in any of these forms.
+    fn length_but_as(b: &mut Builder, block: Value, forms: &[Form]) -> Value {
+        let mut all: Option<Value> = None;
+        for other in Form::ALL.into_iter().filter(|other| !forms.contains(other)) {
+            let len = Self::length_as(b, block, other);
+            all = Some(match all {
+                None => len,
+                Some(so_far) => b.ins().iadd(so_far, len),
+            });
+        }
+        all.unwrap_or_else(|| b.ins().iconst(types::I64, 0))
     }
 
     /// The value at `at`, of the kinds that are likely: lent. The body leaves at
@@ -1308,13 +1669,21 @@ impl Walk<'_> {
         }
     }
 
-    /// Where the item lies that `d` names by the list in `list` and the index in
-    /// `index`: the body leaves at its pc where there is none.
+    /// Where the item lies that the instruction at `pc` names by the list in the register `list`
+    /// and the index in `index`: the body leaves there where there is none. The list is taken for
+    /// one of this form.
     ///
-    /// One that was looked at before, and nobody may have changed the list since, is there.
-    fn item(&mut self, b: &mut Builder, pc: u32, list: u32, index: u32) -> Made<Item> {
+    /// One that was looked at before, and nobody may have changed the list since, is there. If it
+    /// `is_read`, and what it is hangs on how the list lies, the item says what it holds.
+    fn item(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (list, at_index): (u32, u32),
+        (form, is_read): (Form, bool),
+    ) -> Made<Item> {
         let block = self.as_one(b, pc, list, value::LIST)?;
-        let index = self.as_one(b, pc, index, value::INT)?;
+        let index = self.as_one(b, pc, at_index, value::INT)?;
         let known = self
             .picture
             .items
@@ -1324,20 +1693,190 @@ impl Walk<'_> {
             self.audit_item(b, &known);
             return Ok(known);
         }
-        let list = self.ask_list(b, block);
-        let within = self.index_in(b, pc, index, list.len);
-        let far = b.ins().imul_imm_s(within, value::SIZE as i64);
-        let item = Item {
-            block,
-            index,
-            at: b.ins().iadd(list.items, far),
-            holds: Holds::Nobody,
+        let from_the_end = self.constants.get(&index.index()).is_some_and(|n| *n < 0);
+        let lie = self.lies_at(pc);
+        self.may_be_whole(pc);
+        let is_sure = matches!(lie, Lie::One(_)) || matches!(lie, Lie::Met(_)) && self.is_sure(pc);
+        let is_mixed = !self.is_aside && !from_the_end && !is_sure;
+        let item = match form.tag().filter(|_| is_mixed) {
+            Some(tag) => {
+                let (at, v) = self.word_in_either(b, pc, (block, index), (form, tag), is_read);
+                // (The two ways have come together, and both have other names there.)
+                let block = self.as_one(b, pc, list, value::LIST)?;
+                let index = self.as_one(b, pc, at_index, value::INT)?;
+                Item {
+                    block,
+                    form,
+                    or_a_value: true,
+                    index,
+                    at,
+                    holds: v.map_or(Holds::Nobody, |v| Holds::This(What::of(tag, v))),
+                }
+            }
+            None => {
+                let is_said = self.constants.contains_key(&index.index());
+                let nobody_knows = matches!(lie, Lie::Open | Lie::Unknown);
+                let (items, within) = match self.is_aside && nobody_knows {
+                    true => self.finds_a_value(b, pc, (block, index)),
+                    false => {
+                        let list = self.ask_list_as(b, block, form);
+                        let of = (block, index, list.len);
+                        let within = match is_said && nobody_knows && !self.is_in_a_loop(pc) {
+                            true => self.index_that_is_said(b, pc, of),
+                            false => self.index_in(b, pc, index, list.len),
+                        };
+                        (list.items, within)
+                    }
+                };
+                if form == Form::Values {
+                    // It has one.
+                    self.is_one_of_values(block);
+                }
+                let far = b.ins().imul_imm_s(within, form.size());
+                Item {
+                    block,
+                    form,
+                    or_a_value: false,
+                    index,
+                    at: b.ins().iadd(items, far),
+                    holds: Holds::Nobody,
+                }
+            }
         };
         if self.picture.items.len() >= REMEMBERED {
             self.picture.items.remove(0);
         }
         self.picture.items.push(item);
         Ok(item)
+    }
+
+    /// The instruction at `pc` looks into a list that mostly has floats. Whoever meets a whole number
+    /// there goes on aside, and there will be more of them: so the loop has a general version, as one
+    /// has that takes a number for a float ([`Walk::takes_floats`]).
+    ///
+    /// The first one is forgiven where nothing writes to such a list ([`Walk::forgives`]). The general
+    /// version of a loop that does is what the loop was before there were lists of floats.
+    fn may_be_whole(&mut self, pc: u32) {
+        if self.is_aside || !matches!(self.lies_at(pc), Lie::Mostly(_)) {
+            return;
+        }
+        let writes = self.instr(pc).is_ok_and(|d| d.op == Op::SETINDEX);
+        let its = self.innermost(pc);
+        match writes {
+            true => self.seen.bets.extend(its),
+            false => self.seen.wholes.extend(its),
+        }
+    }
+
+    /// No whole number is forgiven any more in the loop that the instruction at `pc` is in
+    /// ([`Walk::forgives`]).
+    fn forgives_none(&mut self, b: &mut Builder, pc: u32) {
+        let its = self.innermost(pc);
+        if let Some(met) = its.and_then(|pc| self.met_wholes.get(&pc).copied()) {
+            let one = self.int(b, 1);
+            b.def_var(met, one);
+        }
+    }
+
+    /// The item at `lies`, under this index of so many, isn't of that kind. If the one beside it isn't
+    /// either there will be more of them, and this one isn't forgiven: a list whose quotients all
+    /// come out whole looks like that.
+    fn is_beside_another(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (index, len): (Value, Value),
+        (lies, tag): (Value, u8),
+    ) {
+        if !self
+            .innermost(pc)
+            .is_some_and(|pc| self.met_wholes.contains_key(&pc))
+        {
+            return;
+        }
+        let [looks, another, on] = [(); 3].map(|()| b.create_block());
+        for block in [looks, another, on] {
+            b.set_cold_block(block);
+        }
+        // The one before it, or the second one of the list, if there is any.
+        let several = b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, 1);
+        b.ins().brif(several, looks, on);
+        b.switch_to_block(looks);
+        let size = Form::Values.size();
+        let (before, behind) = (b.ins().iconst(types::I64, -size), self.int(b, size));
+        let far = b.ins().select(index, before, behind);
+        let beside = b.ins().iadd(lies, far);
+        let its = b.ins().load(types::I8, beside, TAG);
+        let is = b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(tag));
+        b.ins().brif(is, on, another);
+        b.switch_to_block(another);
+        self.forgives_none(b, pc);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+    }
+
+    /// Where the word of an item lies in a list that mostly has this form, and is one of values now
+    /// and then: of numbers one may be a quotient that is an int. An item that is no such number, or
+    /// that isn't there, is the second version's.
+    ///
+    /// If it `is_read` the word is read before the two ways come together. Then each reads it by the
+    /// index, and nobody works out where it lies.
+    fn word_in_either(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (block, index): (Value, Value),
+        (form, tag): (Form, u8),
+        is_read: bool,
+    ) -> (Value, Option<Value>) {
+        let list = self.ask_list_as(b, block, form);
+        let at = b.declare_var(ADDRESS);
+        let word = is_read.then(|| b.declare_var(type_of(tag)));
+        let [has, other, of_values, same, odd, aside, on] = [(); 7].map(|()| b.create_block());
+        for block in [other, of_values, same, odd, aside] {
+            b.set_cold_block(block);
+        }
+        if b.is_cold() {
+            b.set_cold_block(has);
+            b.set_cold_block(on);
+        }
+        let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, list.len);
+        b.ins().brif(inside, has, other);
+        b.switch_to_block(has);
+        let far = b.ins().imul_imm_s(index, form.size());
+        let lies = b.ins().iadd(list.items, far);
+        if let Some(word) = word {
+            let v = b.ins().load(type_of(tag), lies, 0);
+            b.def_var(word, v);
+        }
+        b.def_var(at, lies);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(other);
+        let values = Self::length_as(b, block, Form::Values);
+        let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, values);
+        b.ins().brif(inside, of_values, aside);
+        b.switch_to_block(of_values);
+        let far = b.ins().imul_imm_s(index, Form::Values.size());
+        let lies = b.ins().iadd(list.items, far);
+        let its = b.ins().load(types::I8, lies, TAG);
+        let is_one = b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(tag));
+        b.ins().brif(is_one, same, odd);
+        b.switch_to_block(odd);
+        self.is_beside_another(b, pc, (index, values), (lies, tag));
+        b.ins().jump(aside, &[]);
+        b.switch_to_block(aside);
+        self.goes_aside(b, pc);
+        b.switch_to_block(same);
+        if let Some(word) = word {
+            let v = b.ins().load(type_of(tag), lies, PAYLOAD);
+            b.def_var(word, v);
+        }
+        let lies = b.ins().iadd_imm_s(lies, i64::from(PAYLOAD));
+        b.def_var(at, lies);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        (b.use_var(at), word.map(|word| b.use_var(word)))
     }
 
     /// [`Walk::item`] in front of the block at `pc`. With an index that isn't within the list the
@@ -1354,11 +1893,14 @@ impl Walk<'_> {
         ) else {
             return Err("a list or an index that a loop lost".to_string());
         };
-        let is = |item: &&Item| item.block == block && self.is_same(item.index, index);
+        let is = |item: &&Item| {
+            let is_there = item.block == block && self.is_same(item.index, index);
+            is_there && item.form == ahead.form
+        };
         if let Some(known) = self.picture.items.iter().find(is).copied() {
             return Ok(known);
         }
-        let list = self.ask_list(b, block);
+        let list = self.ask_list_as(b, block, ahead.form);
         let within = if ahead.or_second {
             let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, list.len);
             self.or_second(b, inside, pc);
@@ -1366,9 +1908,11 @@ impl Walk<'_> {
         } else {
             self.at_either_end(b, pc, (index, list.len), ahead.counts)
         };
-        let far = b.ins().imul_imm_s(within, value::SIZE as i64);
+        let far = b.ins().imul_imm_s(within, list.form.size());
         let item = Item {
             block,
+            form: list.form,
+            or_a_value: false,
             index,
             at: b.ins().iadd(list.items, far),
             holds: Holds::Nobody,
@@ -1388,12 +1932,26 @@ impl Walk<'_> {
         if !self.g.audits {
             return;
         }
-        let list = self.ask_list(b, item.block);
-        let far = b.ins().isub(item.at, list.items);
-        let all = b.ins().imul_imm_s(list.len, value::SIZE as i64);
-        let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, far, all);
-        self.is_so(b, outside);
-        self.audit_holds(b, item.at, item.holds);
+        if !item.or_a_value {
+            let list = self.ask_list_as(b, item.block, item.form);
+            let far = b.ins().isub(item.at, list.items);
+            let all = b.ins().imul_imm_s(list.len, item.form.size());
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, far, all);
+            self.is_so(b, outside);
+        }
+        let (Some(tag), Holds::This(what)) = (item.form.tag(), item.holds) else {
+            if item.form == Form::Values {
+                self.audit_holds(b, item.at, item.holds);
+            }
+            return;
+        };
+        let (its, bits) = self.parts(b, what);
+        let there = b.ins().load(type_of(tag), item.at, 0);
+        let (_, there) = self.parts(b, What::of(tag, there));
+        let wrong = b.ins().icmp(IntCC::NotEqual, there, bits);
+        self.is_so(b, wrong);
+        let another = b.ins().icmp_imm_s(IntCC::NotEqual, its, i64::from(tag));
+        self.is_so(b, another);
     }
 
     /// The item was read, or `is_written`, and holds `what`. Any other one that is known may be
@@ -1414,7 +1972,8 @@ impl Walk<'_> {
                     && known(of.index).is_some_and(|n| *n >= 0)
             })
             .collect();
-        for ((item, same), is_another) in self.picture.items.iter_mut().zip(same).zip(others) {
+        let items = self.picture.items.iter_mut().zip(same);
+        for ((item, same), is_another) in items.zip(&others) {
             if same {
                 item.holds = Holds::This(what);
             } else if is_written && !is_another && item.holds != Holds::This(what) {
@@ -1422,6 +1981,13 @@ impl Walk<'_> {
                 item.holds = tag.map_or(Holds::Nobody, Holds::One);
             }
         }
+        // Where a value lies under an item of numbers it may be no such number any more.
+        let mut others = others.into_iter();
+        self.picture.items.retain(|item| {
+            let is_another = others.next().unwrap_or(false);
+            let is_one = !item.or_a_value || is_another || what.tag() == item.form.tag();
+            is_one || !is_written
+        });
     }
 
     /// Which of `len` items an index names: one below zero counts from the end, which
@@ -1435,10 +2001,29 @@ impl Walk<'_> {
             }
             return index;
         }
-        if self.constants.contains_key(&index.index()) {
+        let known = self.constants.contains_key(&index.index());
+        if known && self.is_aside {
             return self.at_either_end(b, pc, (index, len), false);
         }
-        if self.is_sure(pc) {
+        // (A list that lies another way than the runs met has no such item either, and they are to
+        // learn of it.)
+        let lie = self.lies_at(pc);
+        let is_told = matches!(lie, Lie::One(_) | Lie::Values | Lie::Met(_));
+        if known {
+            let at = self.at_a_constant(b, index, len);
+            // Where nobody can say how the list lies the second version looks for the item. What the
+            // runs met is no more than that, but outside of a loop it's enough to leave.
+            let is_met = matches!(lie, Lie::Met(_)) && !self.is_sure(pc);
+            if !is_told || is_met && self.is_in_a_loop(pc) {
+                let inside = b.ins().icmp(IntCC::UnsignedLessThan, at, len);
+                self.or_aside(b, inside, pc);
+                return at;
+            }
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+            self.leave_if(b, outside, pc, self.is_sure(pc));
+            return at;
+        }
+        if self.is_sure(pc) && is_told {
             let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
             self.leave_if(b, outside, pc, true);
             return index;
@@ -1451,6 +2036,35 @@ impl Walk<'_> {
         self.at_either_end(b, pc, (index, len), false)
     }
 
+    /// [`Walk::index_in`] for an index that the program says, of a list that is known to have values,
+    /// where no loop is around. The body leaves where the list has no such item: the bytecode has the
+    /// error there. That's little code. A second version would go on up to the next loop.
+    fn index_that_is_said(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (block, index, len): (Value, Value, Value),
+    ) -> Value {
+        let at = self.at_a_constant(b, index, len);
+        debug_assert!(self.has_only_values(block), "nobody can tell what it has");
+        let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+        self.leave_if(b, outside, pc, false);
+        at
+    }
+
+    /// Whether a loop is around the instruction at `pc`.
+    fn is_in_a_loop(&self, pc: u32) -> bool {
+        self.loops.iter().any(|(a, z)| (*a..*z).contains(&pc))
+    }
+
+    /// The place that an index names which the program says: below zero it counts from the end.
+    fn at_a_constant(&self, b: &mut Builder, index: Value, len: Value) -> Value {
+        match self.constants.get(&index.index()).copied() {
+            Some(known) if known < 0 => b.ins().iadd_imm_s(len, known),
+            _ => index,
+        }
+    }
+
     /// Which of `len` items an index names that may count from the end. The body leaves at `pc`
     /// where there is no such item, and the runtime counts that if it `counts`.
     fn at_either_end(
@@ -1460,11 +2074,8 @@ impl Walk<'_> {
         (index, len): (Value, Value),
         counts: bool,
     ) -> Value {
-        if let Some(known) = self.constants.get(&index.index()).copied() {
-            let at = match known < 0 {
-                true => b.ins().iadd_imm_s(len, known),
-                false => index,
-            };
+        if self.constants.contains_key(&index.index()) {
+            let at = self.at_a_constant(b, index, len);
             let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
             self.leave_if(b, outside, pc, counts);
             return at;
@@ -1639,11 +2250,20 @@ impl Walk<'_> {
         let likely = self.g.leaves(d.pc);
         let of = [(Of::Reg(d.b_u), value::LIST), (Of::Reg(d.c), value::INT)];
         if self.is_item(d.b_u, d.c)? || self.goes_on_with(b, d.pc, &of)? {
-            let item = self.item(b, d.pc, d.b_u, d.c)?;
+            let is_known = self.item_in(&self.picture, d.b_u, d.c).is_some();
+            let is_told = is_known || self.is_said(d.pc) || self.has_a_plain_list(d.b_u);
+            if self.is_aside && !is_told {
+                return self.found_item(b, d);
+            }
+            if !is_known && self.is_any_ones(d.pc, (d.b_u, d.c))? {
+                return self.item_of_any_ones(b, d, likely);
+            }
+            let form = self.form_in(d.pc, d.b_u);
+            let item = self.item(b, d.pc, (d.b_u, d.c), (form, true))?;
             let is_asked = tag_of(likely).is_none_or(|tag| tag == value::NULL);
             let what = match item.holds {
                 Holds::This(what) if is_asked || what.tag().is_some() => what,
-                holds => self.read(b, d.pc, item.at, likely, holds),
+                holds => self.read_item(b, d.pc, &item, likely, holds),
             };
             self.item_holds(&item, what, false);
             let (from, of) = (
@@ -1678,21 +2298,18 @@ impl Walk<'_> {
         let has = b.create_block();
         b.ins().brif(is, has, miss);
         b.switch_to_block(has);
-        self.nobody_borrows(b, list);
-        let len = b.ins().load(types::I64, list, LIST_LEN);
-        let index = self.index_in(b, d.pc, index, len);
-        let items = b.ins().load(ADDRESS, list, LIST_ITEMS);
-        let far = b.ins().imul_imm_s(index, value::SIZE as i64);
-        let at = b.ins().iadd(items, far);
-        let tag = b.ins().load(types::I8, at, TAG);
-        let bits = b.ins().load(types::I64, at, PAYLOAD);
+        let was = self.picture.clone();
+        let (tag, bits) = self.item_of_any(b, d.pc, (list, index), Missing::Leaves);
         b.def_var(gives.0, tag);
         b.def_var(gives.1, bits);
         b.ins().jump(on, &[]);
+        self.picture = was;
         b.switch_to_block(miss);
         self.aside_gives(b, d, gives, None)?;
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+        // Whoever comes from the item may have had its list made one of values.
+        self.some_list_was_made_plain();
         let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
         let (from, of) = (
             self.picture.regs[d.b_u as usize].root(),
@@ -1702,6 +2319,242 @@ impl Walk<'_> {
         self.is_lent(d.a, By::Item, from);
         self.came_out_of(d.a, of, By::Item);
         Ok(())
+    }
+
+    /// Whether the instruction at `pc` looks for an item whose index the program says, in the list
+    /// that register `list` has, where nobody can tell how that lies and no loop is around.
+    fn is_any_ones(&self, pc: u32, (list, index): (u32, u32)) -> Made<bool> {
+        let nobody_knows = matches!(self.lies_at(pc), Lie::Open | Lie::Unknown);
+        let is_said = match self.what(index)? {
+            What::Int(n) => self.constants.contains_key(&n.index()),
+            _ => false,
+        };
+        let is_open = nobody_knows && !self.has_a_plain_list(list);
+        Ok(is_open && is_said && !self.is_in_a_loop(pc))
+    }
+
+    /// `xs[n]` for such an item ([`Walk::is_any_ones`]), `p[0]` of a pair above all. In a list of values
+    /// it lies where values lie. A list that has its numbers as such says that it has no value. Then
+    /// the runtime gives the one item ([`cig_native::Helpers::item_of`]), and the code goes on.
+    ///
+    /// The list stays as it is. Each call may bring another one: whatever the program makes for this
+    /// place in machine code has values, but the bytecode and the builtins go by the items alone. To
+    /// make each of them one of values here costs more than to ask for the item, and to leave for
+    /// each costs the rest of the function.
+    fn item_of_any_ones(&mut self, b: &mut Builder, d: &DecodedInstr, likely: Kinds) -> Made<()> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let block = self.as_one(b, pc, d.b_u, value::LIST)?;
+        let index = self.as_one(b, pc, d.c, value::INT)?;
+        let list = self.ask_list_as(b, block, Form::Values);
+        let at = self.at_a_constant(b, index, list.len);
+        let [has, other, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(has);
+            b.set_cold_block(on);
+        }
+        let inside = b.ins().icmp(IntCC::UnsignedLessThan, at, list.len);
+        b.ins().brif(inside, has, other);
+        b.switch_to_block(has);
+        let far = b.ins().imul_imm_s(at, Form::Values.size());
+        let lies = b.ins().iadd(list.items, far);
+        let what = self.read(b, pc, lies, likely, Holds::Nobody);
+        // Both ways bring the same: the item's word, and its tag where that isn't known.
+        let tag = b.declare_var(types::I8);
+        let word = b.declare_var(what.tag().map_or(types::I64, type_of));
+        match what {
+            What::Any(t, bits) => {
+                b.def_var(tag, t);
+                b.def_var(word, bits);
+            }
+            what => {
+                let v = payload(what).ok_or("an item with no payload")?;
+                b.def_var(word, v);
+            }
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(other);
+        let (its, bits) = self.helper_of_two(b, HLP_ITEM_OF, self.item_sig, &[block, index]);
+        let none = b.ins().icmp_imm_s(IntCC::Equal, its, NO_ITEM as i64);
+        self.leave_if(b, none, pc, false);
+        match what.tag() {
+            Some(tag) => {
+                let another = b.ins().icmp_imm_s(IntCC::NotEqual, its, i64::from(tag));
+                self.leave_if(b, another, pc, true);
+                let v = narrowed(b, tag, bits);
+                b.def_var(word, v);
+            }
+            None => {
+                let its = b.ins().ireduce(types::I8, its);
+                b.def_var(tag, its);
+                b.def_var(word, bits);
+            }
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        let what = match what.tag() {
+            Some(tag) => What::of(tag, b.use_var(word)),
+            None => What::Any(b.use_var(tag), b.use_var(word)),
+        };
+        let (from, of) = (
+            self.picture.regs[d.b_u as usize].root(),
+            self.block_in(d.b_u),
+        );
+        self.set(b, next, d.a, what, likely);
+        self.is_lent(d.a, By::Item, from);
+        self.came_out_of(d.a, of, By::Item);
+        Ok(())
+    }
+
+    /// Whether the instruction at `pc` takes whatever list comes for one of values, or makes it one.
+    pub(super) fn is_of_values(&self, pc: u32) -> bool {
+        matches!(self.lies_at(pc), Lie::Values | Lie::Open)
+    }
+
+    /// In the second version of a block a list that is expected to have numbers is looked at as it
+    /// comes. The item is lent, and nobody knows where it lies.
+    fn found_item(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let block = self.as_one(b, d.pc, d.b_u, value::LIST)?;
+        let index = self.as_one(b, d.pc, d.c, value::INT)?;
+        let (tag, bits) = self.item_of_any(b, d.pc, (block, index), Missing::Leaves);
+        let (from, of) = (
+            self.picture.regs[d.b_u as usize].root(),
+            self.block_in(d.b_u),
+        );
+        let what = What::Any(tag, bits);
+        self.set(b, d.pc + d.width, d.a, what, self.g.leaves(d.pc));
+        self.is_lent(d.a, By::Item, from);
+        self.came_out_of(d.a, of, By::Item);
+        Ok(())
+    }
+
+    /// The tag and the word of an item of the list at `block`, in the second version of a block.
+    ///
+    /// Machine code looks for it in the forms of [`Walk::forms_of`]. A list that has another one is made
+    /// one of values, and nobody has to do that twice. The runtime knows about an index that counts
+    /// from the end ([`cig_native::Helpers::item_of`]).
+    ///
+    /// `none` is what becomes of an index that names no item.
+    fn item_of_any(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (block, index): (Value, Value),
+        none: Missing,
+    ) -> (Value, Value) {
+        let is_one_of_values = self.is_of_values(pc) || self.has_only_values(block);
+        if let (true, Missing::Leaves) = (is_one_of_values, none) {
+            let (items, within) = self.finds_a_value(b, pc, (block, index));
+            let far = b.ins().imul_imm_s(within, Form::Values.size());
+            let at = b.ins().iadd(items, far);
+            return (
+                b.ins().load(types::I8, at, TAG),
+                b.ins().load(types::I64, at, PAYLOAD),
+            );
+        }
+        let (on, gives) = self.looks_for_an_item(b, pc, (block, index), none);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        (b.use_var(gives.0), b.use_var(gives.1))
+    }
+
+    /// The same, up to the block where the code goes on with the tag and the word in these
+    /// variables.
+    fn looks_for_an_item(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (block, index): (Value, Value),
+        none: Missing,
+    ) -> (Block, (Variable, Variable)) {
+        let forms = self.forms_of(pc, block);
+        let list = self.ask_list_as(b, block, forms[0]);
+        let known = self.constants.get(&index.index()).copied();
+        // (Who counts from the end once more finds another item.)
+        let as_it_is = index;
+        let index = match known.filter(|known| *known < 0) {
+            Some(known) => {
+                let others = Self::other_length(b, block, forms[0]);
+                let len = b.ins().iadd(list.len, others);
+                b.ins().iadd_imm_s(len, known)
+            }
+            None => index,
+        };
+        let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+        let on = b.create_block();
+        let is_cold = b.is_cold();
+        if is_cold {
+            b.set_cold_block(on);
+        }
+        for form in &forms {
+            let is_first = *form == forms[0];
+            let len = match is_first {
+                true => list.len,
+                false => Self::length_as(b, block, *form),
+            };
+            let [there, not] = [(); 2].map(|()| b.create_block());
+            if is_cold || !is_first {
+                b.set_cold_block(there);
+            }
+            b.set_cold_block(not);
+            let is = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            b.ins().brif(is, there, not);
+            b.switch_to_block(there);
+            let far = b.ins().imul_imm_s(index, form.size());
+            let at = b.ins().iadd(list.items, far);
+            let (tag, bits) = Self::item_as_it_lies(b, at, *form);
+            b.def_var(gives.0, tag);
+            b.def_var(gives.1, bits);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(not);
+        }
+        let [plain, asks] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(plain);
+        b.set_cold_block(asks);
+        let others = Self::length_but_as(b, block, &forms);
+        match none {
+            Missing::GoesTo(none) => {
+                let is = b.ins().icmp(IntCC::UnsignedLessThan, index, others);
+                b.ins().brif(is, plain, none)
+            }
+            Missing::Leaves => b.ins().brif(others, plain, asks),
+        };
+        b.switch_to_block(plain);
+        let more = b.ins().iconst(types::I32, 0);
+        self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &[block, more]);
+        self.says_lists_anew(b);
+        b.ins().jump(asks, &[]);
+        b.switch_to_block(asks);
+        let with = [block, as_it_is];
+        let (tag, word) = self.helper_of_two(b, HLP_ITEM_OF, self.item_sig, &with);
+        if let Missing::Leaves = none {
+            let not = b.ins().icmp_imm_s(IntCC::Equal, tag, NO_ITEM as i64);
+            self.leave_if(b, not, pc, false);
+        }
+        let tag = b.ins().ireduce(types::I8, tag);
+        b.def_var(gives.0, tag);
+        b.def_var(gives.1, word);
+        b.ins().jump(on, &[]);
+        (on, gives)
+    }
+
+    /// The tag and the word of the item at `at`, in a list of that form.
+    fn item_as_it_lies(b: &mut Builder, at: Value, form: Form) -> (Value, Value) {
+        let Some(its) = form.tag() else {
+            return (
+                b.ins().load(types::I8, at, TAG),
+                b.ins().load(types::I64, at, PAYLOAD),
+            );
+        };
+        let word = match its {
+            value::BOOL => {
+                let is = b.ins().load(types::I8, at, 0);
+                b.ins().uextend(types::I64, is)
+            }
+            _ => b.ins().load(types::I64, at, 0),
+        };
+        (b.ins().iconst(types::I8, i64::from(its)), word)
     }
 
     pub(super) fn setindex(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
@@ -1719,8 +2572,35 @@ impl Walk<'_> {
         }
         self.look_if_unseen(b, d.c)?;
         let what = self.what(d.c)?;
+        let known = self.item_in(&self.picture, d.a, d.b_u);
+        let form = known.map_or_else(|| self.form_in(d.pc, d.a), |item| item.form);
         if is_one {
-            let item = self.item(b, d.pc, d.a, d.b_u)?;
+            // In the second version nobody knows how the items lie, but of one that was looked at. And
+            // an item of another kind than the others makes it a list of values.
+            let is_said = self.is_said(d.pc) || self.has_a_plain_list(d.a);
+            let is_as_expected = !self.is_aside || known.is_some() || is_said;
+            let is_one_of_them = match form.tag() {
+                Some(tag) if is_as_expected => {
+                    self.goes_on_with(b, d.pc, &[(Of::Reg(d.c), tag)])?
+                }
+                _ => is_as_expected,
+            };
+            let is_any_ones = known.is_none() && self.is_any_ones(d.pc, (d.a, d.b_u))?;
+            if !is_one_of_them || is_any_ones {
+                let block = self.as_one(b, d.pc, d.a, value::LIST)?;
+                let index = self.as_one(b, d.pc, d.b_u, value::INT)?;
+                return self.written_anywhere(b, d, (block, index), what);
+            }
+        }
+        if let (true, Some(tag)) = (is_one, form.tag()) {
+            let item = self.item(b, d.pc, (d.a, d.b_u), (form, false))?;
+            let v = self.as_one(b, d.pc, d.c, tag)?;
+            b.ins().store(v, item.at, 0);
+            self.item_holds(&item, What::of(tag, v), true);
+            return Ok(());
+        }
+        if is_one {
+            let item = self.item(b, d.pc, (d.a, d.b_u), (form, false))?;
             if item.holds == Holds::This(what) {
                 return Ok(());
             }
@@ -1754,11 +2634,7 @@ impl Walk<'_> {
         b.ins().brif(is, has, miss);
         b.switch_to_block(has);
         let was = self.picture.clone();
-        let list = self.ask_list(b, list);
-        let index = self.index_in(b, d.pc, index, list.len);
-        let far = b.ins().imul_imm_s(index, value::SIZE as i64);
-        let at = b.ins().iadd(list.items, far);
-        self.replaces(b, d, (at, Older::Unknown), what, (None, None));
+        self.written_anywhere(b, d, (list, index), what)?;
         b.ins().jump(on, &[]);
         // A map under a key, or an error: a map may be another one behind it.
         b.switch_to_block(miss);
@@ -1769,6 +2645,133 @@ impl Walk<'_> {
         b.switch_to_block(on);
         self.picture = was;
         self.picture.forget(|_| false);
+        Ok(())
+    }
+
+    /// `xs[i] = v` in the second version of a block, or where `v` isn't what the list is expected to
+    /// have: over a value, or over a number of the same kind in the form that's expected
+    /// ([`Walk::forms_of`]). A list that has neither is made one of values. And where a number goes
+    /// among others of another kind the runtime puts it ([`cig_native::Helpers::put_over`]), and the
+    /// list is one of values from then on.
+    fn written_anywhere(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (block, index): (Value, Value),
+        what: What,
+    ) -> Made<()> {
+        let next = d.pc + d.width;
+        self.hold_what_is_lent(b, (d.pc, next), By::Item, Some(block));
+        if self.is_of_values(d.pc) || self.has_only_values(block) {
+            let (items, within) = self.finds_a_value(b, d.pc, (block, index));
+            let far = b.ins().imul_imm_s(within, Form::Values.size());
+            let at = b.ins().iadd(items, far);
+            self.replaces(b, d, (at, Older::Unknown), what, (None, None));
+            self.picture.items.retain(|item| item.block != block);
+            return Ok(());
+        }
+        let forms = self.forms_of(d.pc, block);
+        let list = self.ask_list_as(b, block, forms[0]);
+        // Where its items lie, and how many there are as this looks at it: that's the same behind
+        // this but where the runtime was asked.
+        let (items, len) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
+        b.def_var(items, list.items);
+        b.def_var(len, list.len);
+        // (As in [`Walk::looks_for_an_item`].)
+        let as_it_is = index;
+        let index = match self.constants.get(&index.index()).copied() {
+            Some(known) if known < 0 => {
+                let all = self.whole_length(b, block);
+                b.ins().iadd_imm_s(all, known)
+            }
+            _ => index,
+        };
+        let [rest, on] = [(); 2].map(|()| b.create_block());
+        let is_cold = b.is_cold();
+        if is_cold {
+            b.set_cold_block(on);
+        }
+        b.set_cold_block(rest);
+        let was = self.picture.clone();
+        let (tag, word) = self.parts(b, what);
+        for form in &forms {
+            let is_first = *form == forms[0];
+            let len = match is_first {
+                true => list.len,
+                false => Self::length_as(b, block, *form),
+            };
+            let [there, not] = [(); 2].map(|()| b.create_block());
+            if is_cold || !is_first {
+                b.set_cold_block(there);
+            }
+            b.set_cold_block(not);
+            let is = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            b.ins().brif(is, there, not);
+            b.switch_to_block(there);
+            let far = b.ins().imul_imm_s(index, form.size());
+            let at = b.ins().iadd(list.items, far);
+            match form.tag() {
+                None => self.replaces(b, d, (at, Older::Unknown), what, (None, None)),
+                Some(its) => {
+                    if what.tag() != Some(its) {
+                        let same = b.create_block();
+                        if is_cold || !is_first {
+                            b.set_cold_block(same);
+                        }
+                        let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(its));
+                        b.ins().brif(is, same, rest);
+                        b.switch_to_block(same);
+                    }
+                    let v = match what.tag() == Some(its) {
+                        true => payload(what).unwrap_or(word),
+                        false => narrowed(b, its, word),
+                    };
+                    b.ins().store(v, at, 0);
+                }
+            }
+            b.ins().jump(on, &[]);
+            b.switch_to_block(not);
+            self.picture = was.clone();
+        }
+        let plain = b.create_block();
+        b.set_cold_block(plain);
+        let others = Self::length_but_as(b, block, &forms);
+        b.ins().brif(others, plain, rest);
+        b.switch_to_block(plain);
+        let more = b.ins().iconst(types::I32, 0);
+        self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &[block, more]);
+        b.ins().jump(rest, &[]);
+        b.switch_to_block(rest);
+        let all = self.whole_length(b, block);
+        let within = self.at_either_end(b, d.pc, (as_it_is, all), false);
+        self.holds_too(b, next, None, what);
+        let tag = b.ins().uextend(types::I32, tag);
+        self.meanwhile_held(b, next, &[], |w, b| {
+            let with = [block, within, tag, word];
+            w.helper(b, HLP_PUT_OVER, w.put_over_sig, &with);
+        });
+        // (This one has variables of its own.)
+        self.picture = was;
+        let this = |known: &List| (known.block, known.form) == (block, forms[0]);
+        self.picture.lists.retain(|known| !this(known));
+        self.says_lists_anew(b);
+        let lie = b.ins().load(ADDRESS, block, LIST_ITEMS);
+        b.def_var(items, lie);
+        let now = Self::length_as(b, block, forms[0]);
+        b.def_var(len, now);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        // What is known of any item may have been of this one.
+        self.picture.items.clear();
+        self.read_anew(b);
+        if let What::Block(value::LIST, block) = self.picture.regs[d.a as usize].what {
+            self.picture.lists.push(List {
+                block,
+                form: forms[0],
+                items: b.use_var(items),
+                len: b.use_var(len),
+            });
+        }
         Ok(())
     }
 
@@ -1868,6 +2871,9 @@ impl Walk<'_> {
     /// is what the call gives. Where there is no room the runtime makes some, and says where
     /// the items lie from then on ([`cig_native::Helpers::make_room`]). The item goes there
     /// all the same.
+    ///
+    /// Where the list lies another way than that, or has no memory yet, the runtime puts the item
+    /// there ([`cig_native::Helpers::append`]).
     pub(super) fn push(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let kinds = self.kinds_of(Of::Reg(d.a))?;
@@ -1877,33 +2883,294 @@ impl Walk<'_> {
         // Nothing else has a `push` but a map with a function under that name.
         let block = self.as_one(b, pc, d.a, value::LIST)?;
         self.look_if_unseen(b, d.a + 1)?;
-        let what = self.what(d.a + 1)?;
-        let list = self.ask_list(b, block);
-        let full = is_full(b, list);
-        let items = b.declare_var(ADDRESS);
-        b.def_var(items, list.items);
-        let (asks, on) = (b.create_block(), b.create_block());
-        b.set_cold_block(asks);
-        if b.is_cold() {
-            b.set_cold_block(on);
+        let mut what = self.what(d.a + 1)?;
+        if self.is_of_values(pc) || self.has_only_values(block) {
+            return self.pushed_to_values(b, d, (block, what));
         }
-        b.ins().brif(full, asks, on);
-        b.switch_to_block(asks);
+        if self.is_aside {
+            return self.pushed_anywhere(b, d, (block, what));
+        }
+        // Where nothing says how the list lies, the item does.
+        let its = |form: &Form| form.tag().is_some() && form.tag() == what.tag();
+        let form = match self.lies_at(pc) {
+            Lie::Unknown => Form::ALL.into_iter().find(its).unwrap_or(Form::Values),
+            _ => self.form_at(pc),
+        };
+        if let Some(tag) = form.tag() {
+            if !self.goes_on_with(b, pc, &[(Of::Reg(d.a + 1), tag)])? {
+                return self.pushed_anywhere(b, d, (block, what));
+            }
+            what = What::of(tag, self.as_one(b, pc, d.a + 1, tag)?);
+        }
+        let (items, len) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
+        let [some, empty, full, runtimes, has_room, on] = [(); 6].map(|()| b.create_block());
+        for block in [empty, full, runtimes] {
+            b.set_cold_block(block);
+        }
+        if b.is_cold() {
+            for block in [some, has_room, on] {
+                b.set_cold_block(block);
+            }
+        }
+        let list = self.ask_list_as(b, block, form);
+        b.def_var(items, list.items);
+        b.ins().brif(list.len, some, empty);
+        b.switch_to_block(some);
+        let room = b.ins().uload32(block, LIST_ROOM);
+        let is_ready = b.ins().icmp(IntCC::UnsignedLessThan, list.len, room);
+        b.ins().brif(is_ready, has_room, full);
+        b.switch_to_block(full);
         let lie = self.helper(b, HLP_MAKE_ROOM, self.room_sig, &[block]);
         b.def_var(items, lie);
+        b.ins().jump(has_room, &[]);
+        // One that has run empty, or was made for such items, has its memory.
+        b.switch_to_block(empty);
+        let room = b.ins().uload32(block, LIST_ROOM);
+        let is_for_these = match form.kind() {
+            None => {
+                let busy = b.ins().load(types::I32, block, BUSY);
+                b.ins().icmp_imm_s(IntCC::Equal, busy, 0)
+            }
+            Some(kind) => {
+                let state = b.ins().uload16(block, block::STATE as i32);
+                let bits = b.ins().iconst(types::I64, i64::from(block::KIND_BITS));
+                let its = b.ins().band(state, bits);
+                b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(kind))
+            }
+        };
+        let has = b.ins().icmp_imm_s(IntCC::NotEqual, room, 0);
+        let is = b.ins().band(is_for_these, has);
+        b.ins().brif(is, has_room, runtimes);
+        let before = self.picture.clone();
+        b.switch_to_block(has_room);
+        self.holds_too(b, next, Some(d.a + 1), what);
+        let lie = b.use_var(items);
+        let far = b.ins().imul_imm_s(list.len, form.size());
+        let at = b.ins().iadd(lie, far);
+        match (form.tag(), payload(what)) {
+            (Some(_), Some(v)) => b.ins().store(v, at, 0),
+            _ => self.put(b, what, at, 0),
+        }
+        let more = b.ins().iadd_imm_s(list.len, 1);
+        Self::says_length(b, block, form, more);
+        b.def_var(len, more);
+        b.ins().jump(on, &[]);
+        let was = std::mem::replace(&mut self.picture, before);
+        b.switch_to_block(runtimes);
+        if form != Form::Values && !matches!(self.lies_at(pc), Lie::One(_)) {
+            self.pushed_as_a_value(b, (block, room), what, on, (list, len));
+        }
+        self.appended(b, next, block, (d.a + 1, what));
+        let lie = b.ins().load(ADDRESS, block, LIST_ITEMS);
+        b.def_var(items, lie);
+        let more = Self::length_as(b, block, form);
+        b.def_var(len, more);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
-        self.holds_too(b, next, Some(d.a + 1), what);
-        let items = b.use_var(items);
-        let far = b.ins().imul_imm_s(list.len, value::SIZE as i64);
-        let at = b.ins().iadd(items, far);
-        self.put(b, what, at, 0);
-        let len = b.ins().iadd_imm_s(list.len, 1);
-        b.ins().store(len, block, LIST_LEN);
+        self.picture = was;
         // Any other list that somebody asked may be this one, under another name.
         self.picture.forget_lists();
-        self.picture.lists.push(List { block, items, len });
+        let (items, len) = (b.use_var(items), b.use_var(len));
+        self.picture.lists.push(List {
+            block,
+            form,
+            items,
+            len,
+        });
         Ok(())
+    }
+
+    /// [`Walk::push`] to a list of values, or to one that is made one here. That one may have memory for
+    /// numbers. Then it has no values, even if there is room, and `busy` isn't zero.
+    fn pushed_to_values(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (block, what): (Value, What),
+    ) -> Made<()> {
+        let list = self.ask_list(b, block);
+        let (items, len) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
+        b.def_var(items, list.items);
+        b.def_var(len, list.len);
+        let [empty, some, grows, has_room] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(grows);
+        if b.is_cold() {
+            b.set_cold_block(empty);
+            b.set_cold_block(some);
+            b.set_cold_block(has_room);
+        }
+        match self.has_only_values(block) {
+            true => b.ins().jump(some, &[]),
+            false => b.ins().brif(list.len, some, empty),
+        };
+        // A stack runs empty, and is the one it was: what its memory is for stands in its head.
+        b.switch_to_block(empty);
+        let is_for_numbers = b.ins().uload32(block, BUSY);
+        b.ins().brif(is_for_numbers, grows, some);
+        b.switch_to_block(some);
+        let room = b.ins().uload32(block, LIST_ROOM);
+        let is_ready = b.ins().icmp(IntCC::UnsignedLessThan, list.len, room);
+        b.ins().brif(is_ready, has_room, grows);
+        b.switch_to_block(grows);
+        let more = b.ins().iconst(types::I32, 1);
+        let lie = self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &[block, more]);
+        b.def_var(items, lie);
+        let now = Self::length_as(b, block, Form::Values);
+        b.def_var(len, now);
+        b.ins().jump(has_room, &[]);
+        b.switch_to_block(has_room);
+        self.holds_too(b, d.pc + d.width, Some(d.a + 1), what);
+        let (items, len) = (b.use_var(items), b.use_var(len));
+        let far = b.ins().imul_imm_s(len, Form::Values.size());
+        let at = b.ins().iadd(items, far);
+        self.put(b, what, at, 0);
+        let more = b.ins().iadd_imm_s(len, 1);
+        Self::says_length(b, block, Form::Values, more);
+        // Any other list that somebody asked may be this one, under another name.
+        self.picture.forget_lists();
+        self.is_one_of_values(block);
+        self.picture.lists.push(List {
+            block,
+            form: Form::Values,
+            items,
+            len: more,
+        });
+        Ok(())
+    }
+
+    /// [`Walk::push`] in the second version of a block, or of an item that is no such one as the list is
+    /// expected to have: behind the last one in either form of [`Walk::forms_of`], where there are
+    /// some and there's room. An item of another kind than the others makes it a list of values,
+    /// and so it does with a list that has none yet. Whatever else there is the runtime does.
+    fn pushed_anywhere(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (block, what): (Value, What),
+    ) -> Made<()> {
+        let next = d.pc + d.width;
+        let expected = Self::named_by(self.lies_at(d.pc)).tag();
+        let is_another = |tag: u8| expected.is_some_and(|its| its != tag);
+        if what.tag().is_some_and(is_another) {
+            return self.pushed_to_values(b, d, (block, what));
+        }
+        self.nobody_borrows(b, block);
+        self.holds_too(b, next, Some(d.a + 1), what);
+        let (tag, word) = self.parts(b, what);
+        let on = b.create_block();
+        let is_cold = b.is_cold();
+        if is_cold {
+            b.set_cold_block(on);
+        }
+        let forms = self.forms_of(d.pc, block);
+        for form in &forms {
+            let [there, not] = [(); 2].map(|()| b.create_block());
+            if is_cold || *form != forms[0] {
+                b.set_cold_block(there);
+            }
+            b.set_cold_block(not);
+            // (Without any it may have its memory for something else.)
+            let len = Self::length_as(b, block, *form);
+            let room = b.ins().uload32(block, LIST_ROOM);
+            let (last, most) = (b.ins().iadd_imm_s(len, -1), b.ins().iadd_imm_s(room, -1));
+            let mut is = b.ins().icmp(IntCC::UnsignedLessThan, last, most);
+            if let Some(its) = form.tag().filter(|its| what.tag() != Some(*its)) {
+                let same = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(its));
+                is = b.ins().band(is, same);
+            }
+            b.ins().brif(is, there, not);
+            b.switch_to_block(there);
+            let items = b.ins().load(ADDRESS, block, LIST_ITEMS);
+            let far = b.ins().imul_imm_s(len, form.size());
+            let at = b.ins().iadd(items, far);
+            match form.tag() {
+                None => self.put(b, what, at, 0),
+                Some(its) => {
+                    let v = match what.tag() == Some(its) {
+                        true => payload(what).unwrap_or(word),
+                        false => narrowed(b, its, word),
+                    };
+                    b.ins().store(v, at, 0);
+                }
+            }
+            let more = b.ins().iadd_imm_s(len, 1);
+            Self::says_length(b, block, *form, more);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(not);
+        }
+        if let Some(its) = expected.filter(|its| what.tag() != Some(*its)) {
+            let [plain, appends] = [(); 2].map(|()| b.create_block());
+            b.set_cold_block(plain);
+            b.set_cold_block(appends);
+            let same = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(its));
+            b.ins().brif(same, appends, plain);
+            b.switch_to_block(plain);
+            let more = b.ins().iconst(types::I32, 1);
+            let items = self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &[block, more]);
+            let len = Self::length_as(b, block, Form::Values);
+            let far = b.ins().imul_imm_s(len, Form::Values.size());
+            let at = b.ins().iadd(items, far);
+            self.put(b, what, at, 0);
+            let more = b.ins().iadd_imm_s(len, 1);
+            Self::says_length(b, block, Form::Values, more);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(appends);
+        }
+        self.append(b, block, (tag, word));
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        // Any list that is known may be this one, under another name.
+        self.picture.forget_lists();
+        Ok(())
+    }
+
+    /// A number goes behind the others in a list of values that has room, and the code goes on to
+    /// `on`, where `len` is how many numbers `list` has: none. If it's no such list the block that
+    /// is filled from here on is where that is known.
+    fn pushed_as_a_value(
+        &mut self,
+        b: &mut Builder,
+        (block, room): (Value, Value),
+        what: What,
+        on: Block,
+        (list, len): (List, Variable),
+    ) {
+        let [has, not] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(has);
+        b.set_cold_block(not);
+        let busy = b.ins().load(types::I32, block, BUSY);
+        let is_of_values = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
+        let values = Self::length_as(b, block, Form::Values);
+        let has_room = b.ins().icmp(IntCC::UnsignedLessThan, values, room);
+        let is = b.ins().band(is_of_values, has_room);
+        b.ins().brif(is, has, not);
+        b.switch_to_block(has);
+        let far = b.ins().imul_imm_s(values, Form::Values.size());
+        let at = b.ins().iadd(list.items, far);
+        self.put(b, what, at, 0);
+        let more = b.ins().iadd_imm_s(values, 1);
+        Self::says_length(b, block, Form::Values, more);
+        b.def_var(len, list.len);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(not);
+    }
+
+    /// The runtime puts `what`, which lies in this register, behind the last item of the list at
+    /// `block`, however that lies.
+    fn appended(&mut self, b: &mut Builder, next: u32, block: Value, (r, what): (u32, What)) {
+        self.holds_too(b, next, Some(r), what);
+        let parts = self.parts(b, what);
+        self.append(b, block, parts);
+    }
+
+    /// The same of an item with this tag and this word, which the list has a holder for.
+    fn append(&mut self, b: &mut Builder, block: Value, (tag, word): (Value, Value)) {
+        let tag = b.ins().uextend(types::I32, tag);
+        let ctx = b.use_var(self.ctx);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, HLP_APPEND);
+        let with = [ctx, block, tag, word];
+        b.ins().call_indirect(self.append_sig, f, &with);
     }
 
     /// `xs.pop()`: the last item goes from the list into the register, with the holder that it
@@ -1920,7 +3187,9 @@ impl Walk<'_> {
         // go of it first.
         self.hold_what_is_lent(b, (pc, next), By::Item, Some(block));
         self.picture.goes_from(Some(By::Item));
-        let list = self.ask_list(b, block);
+        self.may_be_whole(pc);
+        let form = self.form_of(pc, block);
+        let list = self.ask_list_as(b, block, form);
         let (tag, bits) = (b.declare_var(types::I8), b.declare_var(types::I64));
         let [none, has, on] = [(); 3].map(|()| b.create_block());
         b.set_cold_block(none);
@@ -1931,28 +3200,209 @@ impl Walk<'_> {
         let is_empty = b.ins().icmp_imm_s(IntCC::Equal, list.len, 0);
         b.ins().brif(is_empty, none, has);
         b.switch_to_block(none);
-        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
-        let zero = b.ins().iconst(types::I64, 0);
-        b.def_var(tag, null);
-        b.def_var(bits, zero);
-        b.ins().jump(on, &[]);
+        self.takes_another(b, (list, self.forms_of(pc, block)), (tag, bits), on);
         b.switch_to_block(has);
-        let last = b.ins().iadd_imm_s(list.len, -1);
-        let far = b.ins().imul_imm_s(last, value::SIZE as i64);
-        let at = b.ins().iadd(list.items, far);
-        let (its, v) = (
-            b.ins().load(types::I8, at, TAG),
-            b.ins().load(types::I64, at, PAYLOAD),
-        );
-        b.ins().store(last, block, LIST_LEN);
-        b.def_var(tag, its);
-        b.def_var(bits, v);
+        self.takes_the_last(b, list, (tag, bits));
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
         // It has one item less, and any other list that somebody asked may be this one.
         self.picture.forget_lists();
         let what = What::Any(b.use_var(tag), b.use_var(bits));
         self.gets(b, next, d.a, what, self.g.leaves(pc));
+        Ok(())
+    }
+
+    /// The last item of the list, which has one in this form, goes to these variables, and isn't the
+    /// list's any more.
+    fn takes_the_last(&mut self, b: &mut Builder, list: List, (tag, bits): (Variable, Variable)) {
+        let last = b.ins().iadd_imm_s(list.len, -1);
+        let far = b.ins().imul_imm_s(last, list.form.size());
+        let at = b.ins().iadd(list.items, far);
+        let (its, word) = Self::item_as_it_lies(b, at, list.form);
+        Self::says_length(b, list.block, list.form, last);
+        b.def_var(tag, its);
+        b.def_var(bits, word);
+    }
+
+    /// The same of a list that has none in the first of these forms, which the instruction looks for,
+    /// and the code goes on to `on`. If it has items in neither it's made a list of values, and if
+    /// it has none that gives null.
+    fn takes_another(
+        &mut self,
+        b: &mut Builder,
+        (list, forms): (List, Vec<Form>),
+        (tag, bits): (Variable, Variable),
+        on: Block,
+    ) {
+        if list.form != Form::Values || !self.has_only_values(list.block) {
+            for form in forms.iter().filter(|form| **form != list.form).copied() {
+                let [has, not] = [(); 2].map(|()| b.create_block());
+                b.set_cold_block(has);
+                b.set_cold_block(not);
+                let len = Self::length_as(b, list.block, form);
+                b.ins().brif(len, has, not);
+                b.switch_to_block(has);
+                self.takes_the_last(b, List { form, len, ..list }, (tag, bits));
+                b.ins().jump(on, &[]);
+                b.switch_to_block(not);
+            }
+            let [has, not] = [(); 2].map(|()| b.create_block());
+            b.set_cold_block(has);
+            b.set_cold_block(not);
+            let others = Self::length_but_as(b, list.block, &forms);
+            b.ins().brif(others, has, not);
+            b.switch_to_block(has);
+            let none = b.ins().iconst(types::I32, 0);
+            let with = [list.block, none];
+            let items = self.helper(b, HLP_MADE_PLAIN, self.plain_sig, &with);
+            let form = Form::Values;
+            let len = Self::length_as(b, list.block, form);
+            let all = List {
+                form,
+                items,
+                len,
+                ..list
+            };
+            self.takes_the_last(b, all, (tag, bits));
+            b.ins().jump(on, &[]);
+            b.switch_to_block(not);
+        }
+        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
+        let zero = b.ins().iconst(types::I64, 0);
+        b.def_var(tag, null);
+        b.def_var(bits, zero);
+        b.ins().jump(on, &[]);
+    }
+
+    /// `iternext A, sBx`: the next item of the list that a loop walks goes to the loop's variable, or
+    /// the loop ends. Where there is none more in the form that is expected, the list may lie another
+    /// way and have one: then the code goes on aside, and nothing comes back into the turn, so that
+    /// the loop can ask at its end whether there's another one.
+    pub(super) fn next_item(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let pc = d.pc;
+        let target = flow::target_of(d).ok_or("a jump to nowhere")?;
+        let held = self.as_one(b, pc, d.a + 1, value::LIST)?;
+        let n = self.as_one(b, pc, d.a + 2, value::INT)?;
+        let form = self.form_of(pc, held);
+        self.may_be_whole(pc);
+        let was_asked = self.picture.walks.iter().any(|over| over.pc == pc);
+        if self.is_aside && !was_asked {
+            if !self.is_of_values(pc) && !self.has_only_values(held) {
+                return self.next_item_of_any(b, d, (held, n, target));
+            }
+            // (Nobody goes aside from here a second time.)
+            self.as_values(b, held);
+        }
+        let list = self.ask_list_as(b, held, form);
+        let more = b.ins().icmp(IntCC::UnsignedLessThan, n, list.len);
+        let [has, mut out] = [(); 2].map(|()| b.create_block());
+        if b.is_cold() {
+            b.set_cold_block(has);
+            b.set_cold_block(out);
+        }
+        if form == Form::Values && self.has_only_values(held) || was_asked {
+            b.ins().brif(more, has, out);
+            if self.g.audits {
+                b.switch_to_block(out);
+                let others = Self::other_length(b, held, form);
+                let has_others = b.ins().icmp_imm_s(IntCC::NotEqual, others, 0);
+                self.is_so(b, has_others);
+                out = b.create_block();
+                if b.is_cold() {
+                    b.set_cold_block(out);
+                }
+                b.ins().jump(out, &[]);
+            }
+        } else {
+            let [over, others, another] = [(); 3].map(|()| b.create_block());
+            if b.is_cold() {
+                b.set_cold_block(over);
+            }
+            b.set_cold_block(others);
+            b.set_cold_block(another);
+            b.ins().brif(more, has, over);
+            b.switch_to_block(over);
+            match form {
+                Form::Values => {
+                    let has_numbers = Self::has_numbers(b, held);
+                    b.ins().brif(has_numbers, others, out);
+                }
+                // One that has numbers has no others.
+                _ => b.ins().brif(list.len, out, others),
+            }
+            b.switch_to_block(others);
+            let others = Self::other_length(b, held, form);
+            let is_another = b.ins().icmp(IntCC::UnsignedLessThan, n, others);
+            b.ins().brif(is_another, another, out);
+            b.switch_to_block(another);
+            // (The next turn would find it no other way.)
+            self.forgives_none(b, pc);
+            self.goes_aside(b, pc);
+        }
+        self.comes_to(b, target, out)?;
+        b.switch_to_block(has);
+        if form == Form::Values {
+            self.is_one_of_values(held);
+        }
+        let likely = self.g.leaves(pc);
+        let far = b.ins().imul_imm_s(n, form.size());
+        let item = Item {
+            block: held,
+            form,
+            or_a_value: false,
+            index: n,
+            at: b.ins().iadd(list.items, far),
+            holds: Holds::Nobody,
+        };
+        // What a builtin hands its function is whatever it is: only in the function can
+        // the body leave where that isn't as expected.
+        let what = match self.g.is_sealed(pc) {
+            true => {
+                let what = self.read_item(b, pc, &item, Kinds::ANY, Holds::Nobody);
+                let (tag, bits) = self.parts(b, what);
+                What::Any(tag, bits)
+            }
+            false => self.read_item(b, pc, &item, likely, Holds::Nobody),
+        };
+        self.is_next(b, d, (n, what), likely);
+        Ok(())
+    }
+
+    /// The loop's variable gets the item that lay under the index `n`, and the next one is behind it.
+    fn is_next(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (n, what): (Value, What),
+        likely: Kinds,
+    ) {
+        let next = d.pc + d.width;
+        let n = b.ins().iadd_imm_s(n, 1);
+        let from = self.picture.regs[d.a as usize + 1].root();
+        let of = self.block_in(d.a + 1);
+        self.set(b, next, d.a + 2, What::Int(n), Kinds::INT);
+        self.set(b, next, d.a + 3, what, likely);
+        self.is_lent(d.a + 3, By::Item, from);
+        self.came_out_of(d.a + 3, of, By::Item);
+    }
+
+    /// [`Walk::next_item`] where nobody knows how the list lies.
+    fn next_item_of_any(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (held, n, target): (Value, Value, u32),
+    ) -> Made<()> {
+        let over = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(over);
+        }
+        let (on, gives) = self.looks_for_an_item(b, d.pc, (held, n), Missing::GoesTo(over));
+        self.comes_to(b, target, over)?;
+        b.switch_to_block(on);
+        self.read_anew(b);
+        let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
+        self.is_next(b, d, (n, what), self.g.leaves(d.pc));
         Ok(())
     }
 
@@ -1981,8 +3431,8 @@ impl Walk<'_> {
             }
             Some(value::LIST) => {
                 let block = self.as_one(b, d.pc, of, value::LIST)?;
-                let list = self.ask_list(b, block);
-                self.gives(b, d, What::Int(list.len));
+                let len = self.length_of_list(b, block, self.form_of(d.pc, block));
+                self.gives(b, d, What::Int(len));
             }
             Some(value::STR) => {
                 let block = self.as_one(b, d.pc, of, value::STR)?;
@@ -2014,7 +3464,13 @@ impl Walk<'_> {
                 b.ins().brif(is_list, list, rest);
                 b.switch_to_block(list);
                 self.nobody_borrows(b, at);
-                let len = b.ins().load(types::I64, at, LIST_LEN);
+                let len = Self::length_as(b, at, Form::Values);
+                b.def_var(n, len);
+                let others = b.create_block();
+                b.set_cold_block(others);
+                b.ins().brif(len, on, others);
+                b.switch_to_block(others);
+                let len = Self::other_length(b, at, Form::Values);
                 b.def_var(n, len);
                 b.ins().jump(on, &[]);
                 b.switch_to_block(rest);
