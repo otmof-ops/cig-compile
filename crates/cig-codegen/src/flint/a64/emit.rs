@@ -337,6 +337,10 @@ pub(in crate::flint) fn made(f: &Function, shared: bool) -> Result<Made, Defect>
         slots: vec![Cell::new(0); f.slots().len()],
         starts: vec![usize::MAX; blocks],
         there: vec![None; blocks],
+        #[cfg(test)]
+        places: super::super::known::Places::of(f, &known, |var| Some(var.index() as u32)),
+        #[cfg(test)]
+        lives: known.lives(f, |_| true),
         known,
         regions,
         region: 0,
@@ -402,6 +406,11 @@ fn out(f: &Function) -> i32 {
 
 struct Making<'a> {
     f: &'a Function,
+    /// Where the lives have each value, and whose meet ([`Known::lives`]).
+    #[cfg(test)]
+    places: super::super::known::Places,
+    #[cfg(test)]
+    lives: super::super::known::Lives,
     known: Known,
     asm: Asm,
     /// How often each value is still used by the block that is being made,
@@ -1119,6 +1128,7 @@ impl Making<'_> {
             done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
             #[cfg(test)]
             self.books_are_right()
+                .and_then(|()| self.lives_are_right(step, after, block))
                 .map_err(|what| format!("behind step {at}, {step:?}: {what}"))?;
         }
         #[cfg(test)]
@@ -1128,10 +1138,11 @@ impl Making<'_> {
 
     /// What the state says of itself is so, behind each step: how many values
     /// a register has, which words of the frame nothing has, that a value is
-    /// there once and only for as long as it is used, and that no two
-    /// variables' words are in one register. A count that is wrong by one is
-    /// no wrong code yet. It is found here at the first function that has it,
-    /// and by what comes of it at one in millions.
+    /// there once and only for as long as it is used, that no two variables'
+    /// words are in one register, and that no value is in the place of a
+    /// variable whose life doesn't have it there ([`Known::lives`]). A count
+    /// that is wrong by one is no wrong code yet. It is found here at the first
+    /// function that has it, and by what comes of it at one in millions.
     #[cfg(test)]
     fn books_are_right(&self) -> Result<(), Defect> {
         let values = &self.state.values;
@@ -1161,6 +1172,12 @@ impl Making<'_> {
             let At::Variable(var) = e.at else {
                 continue;
             };
+            if !self.may_be_there(e.v, var) {
+                return Err(format!(
+                    "{:?} is in the place of {var:?}, whose life doesn't have it there",
+                    e.v
+                ));
+            }
             let together = |x: &&Entry| {
                 matches!(x.at, At::Variable(other) if other != var
                     && self.kept(var).is_some()
@@ -1171,6 +1188,28 @@ impl Making<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the variable's life has the value in its place, or the variable shares no register
+    /// in any loop and nobody asks for its life.
+    #[cfg(test)]
+    fn may_be_there(&self, v: Value, var: Variable) -> bool {
+        self.places.has(v, var) || self.known.steady[var.index()]
+    }
+
+    /// What `step` did to a variable is so in the lives as well ([`Lives::have`](super::super::known::Lives::have)).
+    #[cfg(test)]
+    fn lives_are_right(
+        &self,
+        step: &Step,
+        after: Option<usize>,
+        block: Block,
+    ) -> Result<(), Defect> {
+        self.lives.have(self.f, step, |var| {
+            let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
+            let is_there = self.state.values.iter().any(is);
+            !self.known.steady[var.index()] && (is_there || self.is_read_after(after, block, var))
+        })
     }
 
     /// Each use the block counted ([`Making::count_uses`]) is done at its end.
@@ -2412,7 +2451,12 @@ impl Making<'_> {
     /// `after` on, or behind the block.
     fn needed_after(&self, after: Option<usize>, block: Block, var: Variable) -> bool {
         let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
-        if self.known.steady[var.index()] || self.state.values.iter().any(is) {
+        self.state.values.iter().any(is) || self.is_read_after(after, block, var)
+    }
+
+    /// The same without the values that are its word already.
+    fn is_read_after(&self, after: Option<usize>, block: Block, var: Variable) -> bool {
+        if self.known.steady[var.index()] {
             return true;
         }
         let rest = after.map_or(0..0, |at| at..self.f.steps_of(block).end);

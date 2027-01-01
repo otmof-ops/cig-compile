@@ -385,6 +385,12 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         slots: vec![Cell::new(0); f.slots().len()],
         starts: vec![usize::MAX; blocks],
         there: vec![None; blocks],
+        #[cfg(test)]
+        places: super::known::Places::of(f, &known, |var| Some(var.index() as u32)),
+        #[cfg(test)]
+        lives: known.lives(f, |_| true),
+        #[cfg(test)]
+        beside: Vec::new(),
         known,
         regions,
         region: 0,
@@ -522,6 +528,15 @@ impl Lent {
 
 struct Making<'a> {
     f: &'a Function,
+    /// Where the lives have each value, and whose meet ([`Known::lives`]).
+    #[cfg(test)]
+    places: super::known::Places,
+    #[cfg(test)]
+    lives: super::known::Lives,
+    /// Which values went on in the place of a variable that was given them, where its life
+    /// doesn't say so.
+    #[cfg(test)]
+    beside: Vec<(Value, Variable)>,
     known: Known,
     asm: Asm,
     /// How often each value is still used by the block that is being made,
@@ -1133,7 +1148,8 @@ impl Making<'_> {
 
     /// Nothing is known any more to be in the register. What is still asked
     /// for goes home, and only once where a value is a variable's word too: it
-    /// is what the variable holds then.
+    /// is what the variable holds then. But a variable that shares a register in some loop has
+    /// nothing in its place that its life doesn't say ([`Known::lives`]).
     fn give_up(&mut self, r: Any) {
         let own = |e: &Entry| e.at == At::Register(r) && self.left(e.v) > 0;
         let alone = |e: &Entry| own(e) && !self.is_at_home(e);
@@ -1144,16 +1160,20 @@ impl Making<'_> {
             if word.r != r {
                 continue;
             }
+            let may_have_it = !self.regions.shares(word.var);
             if word.behind {
                 // Its home is left as it is where nobody asks for the word any more.
-                if !self.is_asked(word.var) && (!has_none || its.is_some()) {
+                let is_needed = has_none && its.is_none() && may_have_it;
+                if !self.is_asked(word.var) && !is_needed {
                     #[cfg(test)]
                     self.state.lost.push(word.var);
                     continue;
                 }
                 self.go_home(word);
             }
-            its = Some(word.var);
+            if may_have_it {
+                its = Some(word.var);
+            }
         }
         self.state.words.retain(|word| word.r != r);
         for n in 0..self.state.values.len() {
@@ -1168,6 +1188,8 @@ impl Making<'_> {
             if let Some(var) = its {
                 self.state.values[n].at = At::Variable(var);
                 self.state.values[n].since = self.now;
+                #[cfg(test)]
+                self.beside.push((entry.v, var));
                 continue;
             }
             let old = self.state.free.pop();
@@ -1731,6 +1753,7 @@ impl Making<'_> {
             done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
             #[cfg(test)]
             self.books_are_right()
+                .and_then(|()| self.lives_are_right(step, after, block))
                 .map_err(|what| format!("behind step {at}, {step:?}: {what}"))?;
         }
         #[cfg(test)]
@@ -1740,10 +1763,11 @@ impl Making<'_> {
 
     /// What the state says of itself is so, behind each step: how many values
     /// a register has, which words of the frame nothing has, that a value is
-    /// there once and only for as long as it is used, and that no two
-    /// variables' words are in one register. A count that is wrong by one is
-    /// no wrong code yet. It is found here at the first function that has it,
-    /// and by what comes of it at one in millions.
+    /// there once and only for as long as it is used, that no two variables'
+    /// words are in one register, and that no value is in the place of a
+    /// variable whose life doesn't have it there ([`Known::lives`]). A count
+    /// that is wrong by one is no wrong code yet. It is found here at the first
+    /// function that has it, and by what comes of it at one in millions.
     #[cfg(test)]
     fn books_are_right(&self) -> Result<(), Defect> {
         if let Some(what) = self.wrong.take() {
@@ -1791,6 +1815,12 @@ impl Making<'_> {
             let At::Variable(var) = e.at else {
                 continue;
             };
+            if !self.may_be_there(e.v, var) {
+                return Err(format!(
+                    "{:?} is in the place of {var:?}, whose life doesn't have it there",
+                    e.v
+                ));
+            }
             let together = |x: &&Entry| {
                 matches!(x.at, At::Variable(other) if other != var
                     && self.kept(var).is_some()
@@ -1818,6 +1848,32 @@ impl Making<'_> {
                 self.state.lost.push(var);
             }
         }
+    }
+
+    /// Whether the variable's life has the value in its place, or the variable shares no register
+    /// in any loop and nobody asks for its life.
+    #[cfg(test)]
+    fn may_be_there(&self, v: Value, var: Variable) -> bool {
+        self.places.has(v, var)
+            || self.known.steady[var.index()]
+            || self.beside.contains(&(v, var)) && !self.regions.shares(var)
+    }
+
+    /// What `step` did to a variable is so in the lives as well ([`Lives::have`](super::known::Lives::have)).
+    #[cfg(test)]
+    fn lives_are_right(
+        &self,
+        step: &Step,
+        after: Option<usize>,
+        block: Block,
+    ) -> Result<(), Defect> {
+        self.lives.have(self.f, step, |var| {
+            let is = |e: &Entry| {
+                e.at == At::Variable(var) && self.left(e.v) > 0 && self.places.has(e.v, var)
+            };
+            let is_there = self.state.values.iter().any(is);
+            !self.known.steady[var.index()] && (is_there || self.is_read_after(after, block, var))
+        })
     }
 
     /// Each use the block counted ([`Making::count_uses`]) is done at its end.
@@ -2101,12 +2157,16 @@ impl Making<'_> {
             let same =
                 |var: Variable| self.known.is_live(to, var) && !self.known.is_changed(to, var);
             match entry.at {
-                // It is a variable's word as well, and one register does.
+                // It is a variable's word as well, and one register does: but not for one that
+                // shares a register in some loop ([`Self::give_up`]).
                 At::Register(r) => {
                     let mut its = self.state.words.iter().filter(|word| word.r == r);
-                    if let Some(word) = its.find(|word| same(word.var)) {
+                    let may_have_it = |var: Variable| same(var) && !self.regions.shares(var);
+                    if let Some(word) = its.find(|word| may_have_it(word.var)) {
                         new.at = At::Variable(word.var);
                         new.since = self.known.place[to.index()];
+                        #[cfg(test)]
+                        self.beside.push((v, word.var));
                     }
                 }
                 // Or it was the variable's word before the ways parted.
@@ -3247,7 +3307,13 @@ impl Making<'_> {
             Op::Narrow(_, x) => {
                 // The same word: what lies above a narrow int says nothing.
                 match self.variable_of(*x) {
-                    Some(var) => self.read(var, v)?,
+                    Some(var) => {
+                        #[cfg(test)]
+                        if self.beside.contains(&(*x, var)) {
+                            self.beside.push((v, var));
+                        }
+                        self.read(var, v)?
+                    }
                     None => {
                         let from = self.reg(*x)?;
                         self.make(v, from.0);

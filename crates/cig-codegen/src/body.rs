@@ -3137,12 +3137,13 @@ fn are_refusals_errors() -> bool {
 }
 
 /// The function was given up for this reason and is made another `way`: what its line says of that,
-/// or an error ([`refusals_are_errors`]).
+/// or an error ([`refusals_are_errors`]), which says both.
 fn is_given_up(way: &str, why: &str) -> Result<String, NoBody> {
-    let said = format!("{way}: {why}");
     match are_refusals_errors() {
-        true => Err(NoBody::Refused(said)),
-        false => Ok(said),
+        true => Err(NoBody::Refused(format!(
+            "{why} (where that's no error it is {way})"
+        ))),
+        false => Ok(format!("{way}: {why}")),
     }
 }
 
