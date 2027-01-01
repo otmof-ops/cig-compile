@@ -276,6 +276,7 @@ const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
 const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
 const HLP_NEW_FUNCTION: i32 = cig_native::layout::HELPERS_NEW_FUNCTION as i32;
+const HLP_STORED: i32 = cig_native::layout::HELPERS_STORED as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -322,6 +323,7 @@ const _: () = {
     assert!(HLP_AT_KEY == 184);
     assert!(HLP_MAKE_ROOM == 192);
     assert!(HLP_NEW_FUNCTION == 200);
+    assert!(HLP_STORED == 208);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -361,6 +363,16 @@ pub enum Mode {
     /// `Defect(pc)` where it isn't so. A function that has no form is made as in
     /// [`Mode::Audited`]. It is how the picture is held to the memory it is of.
     WalkedAudited,
+    /// As [`Mode::Walked`], and the questions say no that have a register hold what it is lent
+    /// before something goes ([`walk::holders`]). Then it has to be held where that goes for good,
+    /// whatever the picture says: a wrong answer may cost time, and nothing else.
+    HeldLate,
+    /// The same, and they say yes.
+    HeldEarly,
+    /// As [`Mode::Walked`], and each store asks whether it may have closed a ring of lists and maps,
+    /// whatever the compiler knows of the program ([`reach::Reach::closes_nothing`]). Most ask
+    /// nothing in what ships, so the questions are tried here.
+    EveryStoreAsks,
 }
 
 impl Mode {
@@ -374,13 +386,24 @@ impl Mode {
 
     /// Whether a function is made from a picture of its frame, where it can be.
     fn walks(self) -> bool {
-        matches!(self, Mode::Walked | Mode::WalkedAudited)
+        self.one_by_one() != self
+    }
+
+    /// What the questions say that have a register hold something early, if they aren't asked.
+    fn holds_early(self) -> Option<bool> {
+        match self {
+            Mode::HeldLate => Some(false),
+            Mode::HeldEarly => Some(true),
+            _ => None,
+        }
     }
 
     /// How a function is made that can't be.
     fn one_by_one(self) -> Mode {
         match self {
-            Mode::Walked => Mode::Promoted,
+            Mode::Walked | Mode::HeldLate | Mode::HeldEarly | Mode::EveryStoreAsks => {
+                Mode::Promoted
+            }
             Mode::WalkedAudited => Mode::Audited,
             mode => mode,
         }
@@ -396,6 +419,11 @@ pub const SECOND_WAY: &str = "made the second way, each variable with a register
 /// ([`Mode::Walked`]): the walk refused the function, or the back end what the walk had made of
 /// it, or that took more than a body may. Why follows.
 pub const OLDER_WAY: &str = "made the older way, with no picture of its frame";
+
+/// The same where the bytecode would go on somewhere without a function that it has there
+/// ([`Spliced::lacks`]). Both ways go by what was put together, so the function is made with none
+/// of its calls in place, where nothing can be missing. What it would miss follows.
+pub const ALONE_WAY: &str = "made with no other function in it";
 
 /// One function's outcome: whether it got a body, and how big that body
 /// is; or why it did not.
@@ -425,8 +453,8 @@ pub struct BodyOutcome {
     /// where one left, a closed point's region compiled with no guess
     /// or left to the interpreter, every guess after two lost builds.
     /// And a clause that begins with [`SECOND_WAY`] where the body was made
-    /// the back end's plainer way, or with [`OLDER_WAY`]. Empty with no profile
-    /// and no such body, and where no mark took anything.
+    /// the back end's plainer way, or with [`OLDER_WAY`] or [`ALONE_WAY`]. Empty with no
+    /// profile and no such body, and where no mark took anything.
     pub narrowed: Vec<String>,
     /// The pcs of the calls that are written in place in the body, ascending:
     /// a small function's machine code where its `callf` was
@@ -833,17 +861,23 @@ fn bodies_knowing(
                 fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
             )
         };
-        // A function that is not made by its picture has no builtin's walk in it.
-        let walks: BTreeSet<u32> = callees.bares.walks(func).map(|(pc, _)| pc).collect();
-        let without = (!own.placed.is_disjoint(&walks)).then(|| {
-            let mut without = own.clone();
+        // A function that is not made by its picture has no builtin's walk in it, and none of the
+        // script's own that leaves something out. Without those of its own there can still be some in
+        // the functions that it has in place: then it has none in place.
+        let walks = callees.bares.walks(func).map(|(pc, _)| pc);
+        let own_walks = callees.bares.walks_of_its_own(func).map(|(pc, ..)| pc);
+        let walks: BTreeSet<u32> = walks.chain(own_walks).collect();
+        let without = (!own.placed.is_empty()).then(|| own.clone());
+        let is_left = |one: &Result<_, NoBody>| matches!(one, Err(NoBody::Left(why)) if why == splice::NO_WALK);
+        let mut one = compile(own);
+        if let Some(mut without) = without.filter(|_| is_left(&one)) {
             without.placed.retain(|pc| !walks.contains(pc));
-            without
-        });
-        let one = match (compile(own), without) {
-            (Err(NoBody::Left(why)), Some(without)) if why == splice::NO_WALK => compile(without),
-            (one, _) => one,
-        };
+            one = compile(without.clone());
+            if is_left(&one) {
+                without.placed.clear();
+                one = compile(without);
+            }
+        }
         Ok::<_, String>((one, seldom))
     });
 
@@ -1703,6 +1737,7 @@ pub(crate) fn bares<'m>(
         told.map(|(place, to)| (place, to.to_vec())).collect();
     all.extend(records.callees());
     let bares = Bares::of(functions, all.into_iter());
+    let bares = bares.whose_walks(|name| !reach.name(name).may_be(crate::reach::Kinds::FUNCTION));
     match is_seen {
         true => bares,
         false => bares.uncounted(),
@@ -1829,6 +1864,13 @@ impl<'m> Callees<'m> {
                 Some((pc, weight.walked()))
             });
             flow.walks = walks.collect();
+            let own = self.bares.walks_of_its_own(func);
+            let own = own.filter_map(|(pc, called, given)| {
+                let its = given.iter().filter_map(|of| self.weights.get(&of.func));
+                let weight = self.weights.get(&called)?;
+                Some((pc, weight.handed(Weight::of_one_of(its)?)))
+            });
+            flow.walks.extend(own);
         }
         flow
     }
@@ -1876,7 +1918,7 @@ impl<'m> Callees<'m> {
     /// it, are compiled from: each the records of the function it is of, less
     /// what the marks of that function's own builds take.
     fn sites_of(&self, one: &Spliced, func: u32, records: &Records) -> (Sites, Marks) {
-        let mut sites = Sites::default();
+        let mut sites = records.none();
         let mut marks = records.marks(func);
         let left = std::mem::take(&mut marks.left);
         let closed = std::mem::take(&mut marks.closed);
@@ -2113,9 +2155,27 @@ fn lay_out_in_place(
     let (sites, marks) = callees.sites_of(one, func, records);
     let known = Known::of(f, flow, &code, &sites, &marks, mode);
     let class = known.classes(f, flow, &code, &sites, mode);
+    let is_free = |pc: u32| {
+        let d = code.get(pc as usize).and_then(Option::as_ref);
+        d.is_some_and(|d| one.names_one_alone(d))
+    };
+    // The VM runs what a function begins with up to its first native instruction, and comes in there.
+    // If it's for cells alone that this isn't the first of all, and there are none here, the body
+    // begins where the function does.
+    let first = own.plan.resumes.first().copied().unwrap_or(0);
+    let in_front = own.code.iter().take(first as usize).flatten();
+    let is_first = first > 0
+        && in_front
+            .into_iter()
+            .all(|d| one.has_no(d) || one.of_own(d.pc).is_some_and(is_free));
     let how = class.iter().map(|(pc, class)| {
         let planned = match one.is_own(*pc) {
-            true => own.plan.how(one.at(*pc).pc),
+            true => match own.plan.how(one.at(*pc).pc) {
+                // What the runtime did since the variable had a cell.
+                How::Stretch if is_free(*pc) => How::Native,
+                How::Leave if is_first && one.at(*pc).pc < first => How::Native,
+                planned => planned,
+            },
             false => How::Native,
         };
         // A call that is no instruction by itself, but a part of one in place,
@@ -2131,6 +2191,7 @@ fn lay_out_in_place(
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.shares_one(*pc) => How::Leave,
             _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
@@ -2142,7 +2203,12 @@ fn lay_out_in_place(
     let starts = flow.pcs.windows(2).filter(|w| one.cuts(w[0], w[1]));
     let cuts = starts.map(|w| w[1]).collect();
     let resumes = own.plan.resumes.iter();
-    let resumes = resumes.filter_map(|pc| one.of_own(*pc)).collect();
+    let resumes = resumes.map(|pc| match is_first && *pc == first {
+        true => 0,
+        false => one.way_in(*pc),
+    });
+    let resumes: BTreeSet<u32> = resumes.filter_map(|pc| one.of_own(pc)).collect();
+    let resumes = resumes.into_iter().collect();
     let end = f.instrs.len() as u32;
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
@@ -2387,7 +2453,10 @@ fn compile_one(
     own: Laid,
     worth: &dyn Fn(&[plan::Ring]) -> bool,
 ) -> Result<(Option<OneBody>, Vec<String>), NoBody> {
+    let asked = mode;
     let (walks, audits) = (mode.walks(), mode == Mode::WalkedAudited);
+    let holds_early = mode.holds_early();
+    let each_asks = mode == Mode::EveryStoreAsks;
     let mode = mode.one_by_one();
     if own.plan.resumes.is_empty() {
         return Ok((None, own.narrowed.said));
@@ -2427,6 +2496,20 @@ fn compile_one(
     let sure = |pc: &u32| own.narrowed.sites.is_sure(*pc);
     let sure: Vec<u32> = own_native.iter().copied().filter(sure).collect();
     let one = own.in_place(callees, flow, func);
+    if let Some(why) = one.as_ref().and_then(Spliced::lacks) {
+        if audits {
+            return Err(NoBody::Refused(why.to_string()));
+        }
+        let given_up = is_given_up(ALONE_WAY, why)?;
+        let alone = Laid {
+            placed: BTreeSet::new(),
+            ..own
+        };
+        let made = compile_one(f, func, flow, callees, records, target, asked, alone, worth)?;
+        said.clone_from(&made.1);
+        said.push(given_up);
+        return Ok((made.0, said));
+    }
     // How another body enters this one, where it can.
     let door = callees
         .entered
@@ -2462,7 +2545,14 @@ fn compile_one(
             }
             let begins = one.instructions().filter_map(|(pc, at)| {
                 let own = (one.function_at(pc, func), at.pc);
-                let mut through = callees.walks.at(own)?.to_vec();
+                let mut through = match callees.walks.at(own) {
+                    Some(through) => through.to_vec(),
+                    // Not whatever the function is handed, but maybe with what this call hands it.
+                    None => {
+                        let hold = one.handed(at.within);
+                        (!hold.is_empty()).then(|| callees.bares.begins_with(own, &hold))??
+                    }
+                };
                 if let Some(call) = at.within.checked_sub(1) {
                     let first = one.first(call as usize)?;
                     let bare = callees.bares.at(own.0)?;
@@ -2501,7 +2591,8 @@ fn compile_one(
     let sites = &narrowed.sites;
     let end = f.instrs.len() as u32;
     let one_by_one = || -> Result<crate::ir::Function, String> {
-        if one.as_ref().is_some_and(Spliced::has_walks) {
+        let is_for_the_walk = |one: &Spliced| one.has_walks() || one.leaves_some_out();
+        if one.as_ref().is_some_and(is_for_the_walk) {
             return Err(splice::NO_WALK.to_string());
         }
         // In a function with others in it the exact side: a register the bytecode
@@ -3011,6 +3102,8 @@ fn compile_one(
             loaded: &OnceCell::new(),
             due: &OnceCell::new(),
             audits,
+            holds_early,
+            each_asks,
             keeps_the_common: target.back_end.keeps_the_common(),
         })?;
         let made = made_of(&func).map_err(GivenUp::Refused)?;
@@ -3084,7 +3177,7 @@ fn compile_one(
             None => plan.resumes.clone(),
         },
         calls: match &one {
-            Some(one) => one.calls.iter().map(|call| call.placed).collect(),
+            Some(one) => one.rows(),
             None => Vec::new(),
         },
         rings: plan.rings.clone(),
@@ -7973,8 +8066,11 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
 /// thing that may lie in it by itself. None has any yet. From interface 21 on a function's registers
 /// and the records of calls stay where they are, and a call hands over where the function's are, the
-/// steps that are left and the record that the caller has written ([`called`]).
-const _: () = assert!(cig_native::INTERFACE == 21);
+/// steps that are left and the record that the caller has written ([`called`]). From interface 22 on
+/// a body may say of a register of a call in place that nobody has made the function it would have
+/// ([`Spliced::rows`]). From the one behind that on the runtime lets go of data that
+/// holds itself, and a body says to it where that may have come about ([`walk`]).
+const _: () = assert!(cig_native::INTERFACE == 24);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -8865,9 +8961,10 @@ mod second_way {
     //! of its frame, if it was made from one. The function's outcome says so either way, and the
     //! suite, which has such refusals as errors, gets one.
 
-    use super::{OLDER_WAY, SECOND_WAY};
+    use super::{ALONE_WAY, OLDER_WAY, SECOND_WAY};
     use crate::backend::{BackEnd, For};
     use crate::flint::{with_one_given_up, with_variables_together};
+    use crate::splice::with_a_row_forgotten;
     use crate::{script_section_from, Error, Mode, ScriptSection};
     use cig_native::{Arch, Rule};
     use std::cell::Cell;
@@ -8899,7 +8996,11 @@ exhale sums(9)
 ";
 
     fn made(arch: Arch, mode: Mode) -> Result<ScriptSection, Error> {
-        let program = cigscript::syntax::parse(SUMS).expect("it parses");
+        made_of(SUMS, arch, mode)
+    }
+
+    fn made_of(source: &str, arch: Arch, mode: Mode) -> Result<ScriptSection, Error> {
+        let program = cigscript::syntax::parse(source).expect("it parses");
         assert!(cigscript::check::check(&program, &[]).errors.is_empty());
         let level = cigscript::lower::DEFAULT_LEVEL;
         let lowered = cigscript::lower::lowered_with_cir(&program, "", level);
@@ -8945,6 +9046,47 @@ exhale sums(9)
             assert_eq!(said.len(), 1, "{arch:?}: {said:?}");
             let what = said[0].strip_prefix(OLDER_WAY).expect("the older way");
             assert!(what.contains("an instruction has every register"), "{what}");
+        }
+    }
+
+    /// A walk, and a function that nobody makes for it.
+    const WALKS: &str = "\
+pull each(xs, f) {
+  for x in xs { f(x) }
+}
+pull adds_up(xs) {
+  roll t = 0
+  each(xs, pack(x) { t += x })
+  snuff t
+}
+exhale adds_up([1, 2, 3])
+";
+
+    /// With a row too few the bytecode would call null where it goes on. Neither way knows better
+    /// than the rows do, so the function is made with no call in place. To a build that audits itself,
+    /// and to the suite, it's an error.
+    #[test]
+    fn a_body_whose_rows_miss_a_function_is_made_with_no_other_in_it() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let adds_up = |made: &ScriptSection| made.bodies[2].clone();
+            let whole = made_of(WALKS, arch, Mode::Walked).unwrap_or_else(|e| panic!("{e}"));
+            let whole = adds_up(&whole);
+            assert!(whole.compiled && whole.narrowed.is_empty(), "{whole:?}");
+            assert_eq!(whole.in_place.len(), 1, "{arch:?}");
+            let fewer = || with_a_row_forgotten(|| made_of(WALKS, arch, Mode::Walked));
+            let alone = adds_up(&fewer().unwrap_or_else(|e| panic!("{e}")));
+            assert!(alone.compiled && alone.in_place.is_empty(), "{alone:?}");
+            let what = alone.narrowed.concat();
+            let what = what.strip_prefix(ALONE_WAY).expect("it says so");
+            assert!(what.contains("and the rows say none"), "{what}");
+            for stops in [
+                with_errors(fewer),
+                with_a_row_forgotten(|| made_of(WALKS, arch, Mode::WalkedAudited)),
+            ] {
+                let why = stops.err().map(|e| e.to_string()).unwrap_or_default();
+                let is_it = why.contains("is refused") && why.contains("and the rows say none");
+                assert!(is_it, "{arch:?}: {why:?}");
+            }
         }
     }
 

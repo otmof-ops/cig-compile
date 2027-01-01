@@ -54,7 +54,7 @@ const AT_ONCE: usize = 1024;
 
 /// How much room a new list or map gets.
 #[derive(Clone, Copy)]
-enum Room {
+pub(super) enum Room {
     /// For so many.
     Of(usize),
     /// For as many as this int says, where that's from one to [`AT_ONCE`], and for one elsewhere.
@@ -270,11 +270,11 @@ impl Walk<'_> {
         b.switch_to_block(makes);
         let room = parts.len() + self.fields_to_come(d, &names);
         let room = Room::Of(room.min(MOST));
-        let block = self.filled(b, next, (value::MAP, room), (&of, &parts));
+        let here = self.filled(b, next, (value::MAP, room), (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
-        b.ins().store(shape, block, SHAPE);
-        b.def_var(made, block);
-        self.gets(b, next, d.a, What::Block(value::MAP, block), Kinds::MAP);
+        b.ins().store(shape, here, SHAPE);
+        b.def_var(made, here);
+        self.gets(b, next, d.a, What::Block(value::MAP, here), Kinds::MAP);
         b.ins().jump(on, &[]);
         let after = std::mem::replace(&mut self.picture, before);
 
@@ -297,6 +297,8 @@ impl Walk<'_> {
         if let Some(shape) = self.shapes.get(&self.g.reach.stands_for(own)) {
             b.def_var(*shape, word);
         }
+        // (The runtime says at once where its parts lead. The body goes by what it says itself.)
+        self.has_word(b, block, 0);
         b.def_var(made, block);
         self.lend_again(b, next, &after);
         b.ins().jump(on, &[]);
@@ -305,6 +307,14 @@ impl Walk<'_> {
         self.picture = after;
         let block = b.use_var(made);
         self.picture.regs[d.a as usize].what = What::Block(value::MAP, block);
+        // Whichever way it came, it was made a moment ago of the same parts.
+        let mut fresh = self.picture.fresh.iter_mut();
+        if let Some(fresh) = fresh.find(|fresh| fresh.block == here) {
+            fresh.block = block;
+        }
+        if let Some(parts) = self.parts_of.remove(&here) {
+            self.parts_of.insert(block, parts);
+        }
         self.knows_the_map(b, pc, block, &names, &parts);
         Ok(())
     }
@@ -481,6 +491,11 @@ impl Walk<'_> {
         };
         let given = b.ins().iconst(types::I32, room as i64);
         let block = self.helper(b, by, self.made_sig, &[given]);
+        self.picture.fresh.push(Fresh {
+            block,
+            has_parts: false,
+            says: false,
+        });
         self.gets(b, d.pc + d.width, d.a, What::Block(tag, block), kind);
         if tag == value::LIST {
             self.knows_the_list(b, block, &[], Room::Of(room));
@@ -590,6 +605,30 @@ impl Walk<'_> {
         } else {
             let len = self.int(b, parts.len() as i64);
             b.ins().store(len, block, LIST_LEN);
+        }
+        let inner = parts.iter().filter(|what| Self::may_lead_on(**what));
+        let inner: Option<Vec<Value>> = inner
+            .map(|what| self.is_fresh(what.at()).map(|part| part.block))
+            .collect();
+        if let Some(inner) = inner {
+            // Whoever puts it somewhere later needn't look into it. (What's empty will get more, and
+            // then it would have to take that back.)
+            let (has_parts, says) = (!inner.is_empty(), inner.is_empty() && !parts.is_empty());
+            if says {
+                self.is_born_a_leaf(b, block, (tag, room));
+            }
+            if has_parts || says {
+                self.parts_of.insert(block, inner);
+            }
+            self.picture.fresh.push(Fresh {
+                block,
+                has_parts,
+                says,
+            });
+        } else {
+            self.is_born_closed(b, block, (tag, room), parts);
+            // They have a name in something else now.
+            self.picture.fresh.clear();
         }
         block
     }

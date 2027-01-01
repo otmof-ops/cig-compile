@@ -56,6 +56,8 @@ use crate::methods;
 use crate::numbers::{self, Number};
 use crate::types::{self as typed, Ty};
 
+mod rings;
+
 std::thread_local! {
     static MISLED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -224,6 +226,8 @@ pub(crate) struct Reach {
     /// The field instructions that a map may come to in which the field has no place that a body
     /// can find ([`Reach::may_have_no_place`]), by the function each is in and its pc.
     without_a_place: BTreeSet<(u32, u32)>,
+    /// What can't be part of a ring.
+    apart: rings::Apart,
 }
 
 /// An instruction that puts a value into a map, which may get a key by that.
@@ -249,6 +253,12 @@ impl Reach {
     /// has no shape, and only the runtime can say where a field of it lies.
     pub(crate) fn may_have_no_place(&self, func: u32, pc: u32) -> bool {
         self.without_a_place.contains(&(func, pc))
+    }
+
+    /// Whether nothing that is put into a list or a map by the instruction at `pc` of `func` leads
+    /// back to that one, whatever comes there. So no ring comes of it.
+    pub(crate) fn closes_nothing(&self, func: u32, pc: u32) -> bool {
+        self.apart.stores.contains(&(func, pc))
     }
 
     /// The other literals that the one at `at` stands for. Their maps have the same shape,
@@ -393,8 +403,12 @@ impl Reach {
             roads.read(func);
         }
         let own = roads.names_of_both();
+        let laid = roads.laid_so_far();
         roads.go();
-        let mut reach = Reach::default();
+        let mut reach = Reach {
+            apart: roads.apart(&laid),
+            ..Reach::default()
+        };
         for site in &roads.sites {
             let held = roads.held.get(site.callee).cloned().unwrap_or_default();
             if held.many {
@@ -816,6 +830,8 @@ struct Roads<'f> {
     lists: Vec<(Place, Place)>,
     /// What is done with the lists and maps in a place.
     looks: BTreeMap<Place, Vec<Look<'f>>>,
+    /// What only the analysis of rings goes by.
+    noted: rings::Noted<'f>,
     /// The calls of the runtime's methods.
     methods: Vec<Method<'f>>,
     /// Those of them that may mean a function of a map's, or the method that maps have under the
@@ -1128,6 +1144,7 @@ impl<'f> Roads<'f> {
             fields: BTreeMap::new(),
             lists: Vec::new(),
             looks: BTreeMap::new(),
+            noted: rings::Noted::default(),
             methods: Vec::new(),
             or_the_method: Vec::new(),
         };
@@ -1474,7 +1491,7 @@ impl<'f> Roads<'f> {
                     gives = self.of_kind(Kinds::BOOL)
                 }
                 Op::NEWLIST => gives = self.list(&[]),
-                Op::NEWMAP => gives = self.of_kind(Kinds::MAP),
+                Op::NEWMAP => gives = self.empty_map(&[]),
                 Op::INTERP | Op::INTERP_L => gives = self.of_kind(Kinds::TEXT),
                 Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => {
                     let of = vec![read(d.b_u), read(d.c)];
@@ -1545,6 +1562,7 @@ impl<'f> Roads<'f> {
                         self.puts
                             .push(((func, d.pc), read(d.a), Some(name.as_str())));
                         self.look(read(d.a), Look::Put(name, from));
+                        self.noted.stores.push(((func, d.pc), read(d.a), from));
                     }
                 }
                 Op::GETINDEX => {
@@ -1557,6 +1575,7 @@ impl<'f> Roads<'f> {
                 Op::SETINDEX | Op::INSERTMAP => {
                     let from = read(d.c);
                     self.puts.push(((func, d.pc), read(d.a), text(d.b_u)));
+                    self.noted.stores.push(((func, d.pc), read(d.a), from));
                     match text(d.b_u) {
                         Some(name) => {
                             self.by_a_key.insert(name);
@@ -1594,6 +1613,7 @@ impl<'f> Roads<'f> {
                     let once: BTreeSet<&String> = keys.iter().collect();
                     let is_record = once.len() == pairs.len();
                     let n = self.literals.len() as u32;
+                    let values: Vec<Place> = named.iter().map(|(_, from)| *from).collect();
                     for (name, from) in named {
                         let to = match is_record {
                             true => self.field(n, name),
@@ -1601,7 +1621,9 @@ impl<'f> Roads<'f> {
                         };
                         self.road(from, to);
                     }
-                    gives = self.of_kind(Kinds::MAP);
+                    if !is_record {
+                        gives = self.empty_map(&values);
+                    }
                     if is_record {
                         gives = self.from(&[]);
                         let pc = d.pc;
@@ -1666,6 +1688,7 @@ impl<'f> Roads<'f> {
                     let name = named(f, d);
                     let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
                     let on = of.first().copied().unwrap_or(NOWHERE);
+                    let all = of.clone();
                     // What the functions give that it calls.
                     let result = self.from(&[]);
                     self.road(result, self.items);
@@ -1674,6 +1697,7 @@ impl<'f> Roads<'f> {
                         None if name == "map" => self.list(&[result]),
                         None => self.library(name, &of),
                     };
+                    let by_the_library = gives;
                     if is_method && !of.is_empty() {
                         of.remove(0);
                         // The method's, or a function's that a map has under the name.
@@ -1712,6 +1736,7 @@ impl<'f> Roads<'f> {
                                 self.look(on, Look::Into(each));
                             }
                             false if is_method && ["push", "insert"].contains(&name) => {
+                                self.noted.stores.push(((func, d.pc), on, from));
                                 self.look(on, Look::Into(from));
                                 self.hangs.entry(on).or_default().push(Where {
                                     is: Kinds::MAP,
@@ -1728,6 +1753,19 @@ impl<'f> Roads<'f> {
                             }),
                         }
                     }
+                    self.notes_a_call(rings::Library {
+                        name,
+                        calls_back: calls,
+                        of: all,
+                        result,
+                        by_the_library,
+                        gives,
+                    });
+                }
+                // What is coughed comes to somebody, and so may whatever goes into one of these.
+                op if rings::gives_away(op) => {
+                    let all = typed::reads(d, f);
+                    self.noted.kept.extend(all.into_iter().map(read));
                 }
                 _ => {}
             }

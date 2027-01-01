@@ -1,0 +1,180 @@
+# A function that a script hands to a walk of its own isn't made where both go in place. What
+# that function calls may need the machine: there the walk's frames are made after all, and
+# whoever goes on after the call finds each of them as it left it.
+
+pull each(self, f) {
+  for i in self.first..self.last { f(self.items[i]) }
+}
+
+pull each_of(o, f) {
+  each(o.all, f)
+}
+
+# This one has a loop and calls another, so it's called.
+pull resize(self) {
+  for i in 0..3 {
+    if i > 1 { split(self, i) }
+  }
+}
+
+pull split(self, i) {
+  roll n = i
+  while n > 0 {
+    n = n - 1
+    self.splits += 1
+  }
+}
+
+pull put(self, key) {
+  self.size += 1
+  # Not in the first turns: nobody has met it then.
+  if self.size > 16 { resize(self) }
+}
+
+# The walk, the function that it's handed, and one more in that: three deep.
+pull all_of(self) {
+  roll n = 0
+  each(self.keys, pack(key) {
+    put(self.table, key)
+    n += key
+  })
+  snuff [n, self.table.size, self.table.splits]
+}
+
+# The same handed on by one more.
+pull all_of_them(self) {
+  roll n = 0
+  each_of({all: self.keys}, pack(key) {
+    put(self.table, key)
+    n += key
+  })
+  snuff [n, self.table.size, self.table.splits]
+}
+
+# What is called raises, and the function that is handed over catches it, or the one around.
+pull checked(self, x) {
+  if x % 7 == 3 { resize(self) }
+  if x % 11 == 5 { cough "no ${x}" }
+  snuff x
+}
+
+pull caught_inside(self) {
+  roll n = 0
+  roll bad = 0
+  each(self.keys, pack(key) {
+    try { n += checked(self.table, key) } ashtray e { bad += 1 }
+  })
+  snuff [n, bad]
+}
+
+pull caught_around(self) {
+  roll n = 0
+  try {
+    each(self.keys, pack(key) { n += checked(self.table, key) })
+  } ashtray e {
+    snuff [n, e.message]
+  }
+  snuff n
+}
+
+# The walk itself catches, and goes on with the function that it was handed.
+pull each_safe(self, f) {
+  roll bad = 0
+  for i in self.first..self.last {
+    try { f(self.items[i]) } ashtray e { bad += 1 }
+  }
+  snuff bad
+}
+
+pull caught_by_the_walk(self) {
+  roll n = 0
+  stick bad = each_safe(self.keys, pack(key) { n += checked(self.table, key) })
+  snuff [n, bad]
+}
+
+# Two calls of it in one line. This one has a function in it that captures what it has captured
+# itself, so it can't go in place, and is made though `twice` is in place. In the second call `x`
+# is no number.
+pull twice(x, f) { snuff f(f(x)) }
+
+pull each_item(xs, f) {
+  for x in xs { f(x) }
+}
+
+pull no_number(l, n) {
+  roll said = []
+  for i in 0..n {
+    try {
+      said.push(twice(4, pack(x) {
+        each_item([i, 2], pack(y) {
+          if not (x < 3) and x > l[0] { y = 0 }
+        })
+      }))
+    } ashtray e { said.push(e.message) }
+  }
+  snuff said
+}
+
+# What the call is given is put together when the function is in its register: here an index that is
+# none for one of the two.
+pull picked(things, keys, f) {
+  roll n = 0
+  for key in keys {
+    try { n += f(things[key]) } ashtray e { n += 100 }
+  }
+  snuff n
+}
+
+pull by_index(n) {
+  roll all = 0
+  for i in 0..n {
+    all += picked([1, 2, 3], [0, "b", 2], pack(x) => x + i)
+    all += picked({a: 1, b: 2}, ["a", 1, "b"], pack(x) => x * i)
+  }
+  snuff all
+}
+
+# The other arguments are copied behind the function, and the last of them is another kind of number
+# than the text says. Who goes on there copies them all again, and `one` still has its list, though
+# nobody reads it later.
+stick m = {n: 1}
+stick names = ["n"]
+pull with_both(f, a, b) {
+  a = a + [b]
+  for x in a { f(x) }
+}
+
+pull copied_again(n) {
+  roll by = 1
+  roll all = []
+  stick peek = pack() => by
+  for i in 0..n {
+    roll one = [i, 2]
+    with_both(pack(x) {
+      if x == 4 { m[names[0]] = 2.5 }
+      if x == 6 { m[names[0]] = 1 }
+      by = m.n
+      one = null
+    }, one, by)
+    all.push(peek())
+  }
+  snuff all
+}
+
+pull of(many) {
+  roll items = []
+  for i in 0..many { items.push(i) }
+  snuff {
+    keys: {first: 0, last: many, items: items},
+    table: {size: 0, splits: 0}
+  }
+}
+
+for round in 0..40 {
+  stick it = of(20 + round % 3)
+  stick said = [all_of(it), all_of_them(it), caught_inside(it), caught_around(it), caught_by_the_walk(it)]
+  if round % 13 == 0 { exhale said }
+}
+exhale no_number([-1], 3), no_number([2.5], 2)
+for round in 0..5 { exhale by_index(30 + round) }
+exhale copied_again(9)

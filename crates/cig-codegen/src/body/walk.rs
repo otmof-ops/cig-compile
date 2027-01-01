@@ -81,12 +81,13 @@ use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, REFUSED, RETURNED};
+use cig_native::layout::{STORED_BY_ITS_HOLDER, STORED_IN_A_MAP, STORED_KIND, STORED_ON_THE_WAY};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
-    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, ReadOut, Reg, Sum,
-    Up, Way, What, Whose,
+    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Fresh, Head, Holds,
+    Is, Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, ReadOut, Reg,
+    Sum, Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -171,6 +172,11 @@ pub(super) struct Given<'a> {
     pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+    /// What [`Walk::was_reached_by`], [`Walk::may_hang_on`] and [`Walk::hangs_on`] say, in a build
+    /// in which they don't look ([`Mode::HeldLate`], [`Mode::HeldEarly`]).
+    pub(super) holds_early: Option<bool>,
+    /// Each store of a list, a map or a function asks what comes of it ([`Mode::EveryStoreAsks`]).
+    pub(super) each_asks: bool,
     /// What bodies have in common stays in its registers over a call, so that a body which
     /// audits itself has something to ask there
     /// ([`Backend::keeps_the_common`](crate::backend::Backend::keeps_the_common)).
@@ -334,6 +340,7 @@ struct Walk<'a> {
     function_sig: Sig,
     at_key_sig: Sig,
     room_sig: Sig,
+    stored_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -378,11 +385,13 @@ struct Walk<'a> {
     /// The answers of `m.has(k)`, by their numbers: the map, the key and the place that was
     /// asked about ([`Keyed`]).
     answers: BTreeMap<usize, (Value, Value, Value)>,
-    /// By its payload, what each value was read out of: which list or map, and by which
-    /// field or as an item.
-    out_of: BTreeMap<usize, (Value, By)>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
+    /// The lists and the maps in each literal that was made here ([`Fresh`]), and in what was filled
+    /// after it was made.
+    parts_of: BTreeMap<Value, Vec<Value>>,
+    /// What was fresh in front of the instruction that comes now, if it isn't any more behind it.
+    was_fresh: Vec<Fresh>,
     /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
     /// others, or none, and a name more.
     keys_of: Vec<(Option<usize>, u32)>,
@@ -477,6 +486,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
     let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
+    let stored_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS, bits], &[]);
+    let stored_sig = b.import_signature(stored_sig);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let takes = [ADDRESS, types::I32, types::I32, ADDRESS];
@@ -535,6 +546,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         function_sig,
         at_key_sig,
         room_sig,
+        stored_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -544,7 +556,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
-            read_out: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
             unheld: Vec::new(),
@@ -552,6 +563,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             truths: Vec::new(),
             bytes: Vec::new(),
             inside: Vec::new(),
+            fresh: Vec::new(),
+            read_out: Vec::new(),
             most: None,
             ahead: 0,
             is_over: false,
@@ -581,8 +594,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
         answers: BTreeMap::new(),
-        out_of: BTreeMap::new(),
         made: BTreeSet::new(),
+        parts_of: BTreeMap::new(),
+        was_fresh: Vec::new(),
         keys_of: Vec::new(),
         known_keys: BTreeMap::new(),
         ever,

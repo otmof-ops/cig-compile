@@ -1,0 +1,761 @@
+# One store closes each of these rings, `a.to = [t]` or `b.to = t`, and what goes in there has come to
+# it another way each time: what a list's own functions give, a call, a field, a key. Machine code asks at a
+# store whether it may close a ring only if what goes in may lead back, as far as the program's text
+# says. Each way that isn't followed there leaves three rings behind, and nobody else sees it: what
+# the program prints is the same.
+# (At the end everything has gone. The suite counts that.)
+
+stick KEYS = ["x"]
+roll here = null
+
+pull same(x) {
+  snuff x
+}
+
+pull kept(x) {
+  here = x
+  stick it = here
+  here = null
+  snuff it
+}
+
+pull by_map(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].map(pack(x) => x)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].map(pack(x) => x)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_filter(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].filter(pack(x) => true)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].filter(pack(x) => true)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_find(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].find(pack(x) => true)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].find(pack(x) => true)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_reduced(n) {
+  roll a = {to: null, n: n}
+  roll t = [[a]].reduce(pack(all, x) => x, null)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [[b]].reduce(pack(all, x) => x, null)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_begun(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].reduce(pack(all, x) => all, a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].reduce(pack(all, x) => all, b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_made(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].map(pack(x) => a)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].map(pack(x) => b)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_flat(n) {
+  roll a = {to: null, n: n}
+  roll t = [[a]].flatten()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [[b]].flatten()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_slice(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].slice(0, 1)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].slice(0, 1)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_copy(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].copy()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].copy()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_back(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].reverse()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].reverse()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_sum(n) {
+  roll a = {to: null, n: n}
+  roll t = ([1] + [a])[1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = ([1] + [b])[1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_sorted(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].sort_by(pack(x) => x.n)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].sort_by(pack(x) => x.n)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_popped(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].pop()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].pop()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_got(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].get(0)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].get(0)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_instead(n) {
+  roll a = {to: null, n: n}
+  roll t = [].get(0, a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [].get(0, b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_first(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].first()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].first()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_zipped(n) {
+  roll a = {to: null, n: n}
+  roll t = [[a]].zip([1])[0][0][0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [[b]].zip([1])[0][0][0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_numbered(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].enumerate()[0][1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].enumerate()[0][1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_chunk(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].chunks(1)[0][0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].chunks(1)[0][0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_inserted(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].insert(0, a)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].insert(0, b)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_extended(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].extend([a])[1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].extend([b])[1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_pushed(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].push(a)[1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].push(b)[1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_two(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].push(2, a)[2]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].push(2, b)[2]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_values(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.values()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.values()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_all_values(n) {
+  roll a = {to: null, n: n}
+  roll t = values({x: a})[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = values({x: b})[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_entries(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.entries()[0][1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.entries()[0][1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_copied(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.copy().x
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.copy().x
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_merged(n) {
+  roll a = {to: null, n: n}
+  roll t = {}.merge({x: a}).x
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {}.merge({x: b}).x
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_asked(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.get("x")
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.get("x")
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_or_else(n) {
+  roll a = {to: null, n: n}
+  roll t = {}.get("x", a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {}.get("x", b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_put(n) {
+  roll a = {to: null, n: n}
+  roll t = {}.set("x", a)["x"]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {}.set("x", b)["x"]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_taken(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.remove("x")
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.remove("x")
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_by_a_key(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a, y: 1}[KEYS[n % 1]]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b, y: 1}[KEYS[n % 1]]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_coalesced(n) {
+  roll a = {to: null, n: n}
+  roll t = (null ?? a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = (null ?? b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_called(n) {
+  roll a = {to: null, n: n}
+  roll t = [pack() => a][0]()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [pack() => b][0]()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_own(n) {
+  roll a = {to: null, n: n}
+  roll t = {go: pack() => a}.go()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {go: pack() => b}.go()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_like_ours(n) {
+  roll a = {to: null, n: n}
+  roll t = {push: pack(x) => a}.push(1)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {push: pack(x) => b}.push(1)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_handed(n) {
+  roll a = {to: null, n: n}
+  roll t = same(a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = same(b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_through(n) {
+  roll a = {to: null, n: n}
+  roll t = kept(a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = kept(b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_environment(n) {
+  roll a = {to: null, n: n}
+  roll t = env.get("THIS_ONE_IS_NOT_SET", a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = env.get("THIS_ONE_IS_NOT_SET", b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull fills(x, y) {
+  x.to = y
+}
+
+pull by_a_second_name(n) {
+  # What `a` leads to was put there by its second name.
+  roll a = {to: null, n: n}
+  roll b = a
+  roll c = {of: null}
+  b.to = c
+  c.of = a
+  snuff a.to.of.n
+}
+
+pull by_a_name_in_a_list(n) {
+  roll a = {to: null, n: n}
+  roll names = [0, a]
+  roll c = {of: null}
+  names[1].to = c
+  c.of = a
+  snuff a.to.of.n
+}
+
+pull by_a_name_that_a_function_has(n) {
+  roll a = {to: null, n: n}
+  stick fill = pack(x) {
+    a.to = x
+  }
+  roll c = {of: null}
+  fill(c)
+  c.of = a
+  snuff a.to.of.n
+}
+
+pull by_a_name_of_later(n) {
+  # The second name comes on one way only, and the turn after has it.
+  roll a = {to: null, n: n}
+  roll b = {to: null, n: -1}
+  roll c = {of: null}
+  for i in 0..3 {
+    b.to = c
+    if i == 1 {
+      b = a
+    }
+  }
+  c.of = a
+  snuff a.to.of.n
+}
+
+pull by_whoever_gets_it(n) {
+  # Filled in by a function that gets others, too.
+  roll a = {to: null, n: n}
+  roll c = {of: null}
+  fills({to: null}, {of: 1})
+  fills(a, c)
+  c.of = a
+  snuff a.to.of.n
+}
+
+pull by_an_error(n) {
+  roll a = {to: null, n: n}
+  try {
+    cough a
+  } ashtray e {
+    roll c = {of: e}
+    a.to = c
+  }
+  snuff type_of(a.to.of)
+}
+
+pull by_what_an_error_has(n) {
+  roll a = {to: null, n: n}
+  try {
+    cough {message: "one", of: a}
+  } ashtray e {
+    a.to = [e]
+  }
+  snuff type_of(a.to[0])
+}
+
+pull by_a_row_of_data(n) {
+  roll row = json.parse("{\"to\": null, \"n\": 5}")
+  roll all = [row]
+  row.to = all
+  snuff row.to[0].n
+}
+
+pull by_two_rows_of_data(n) {
+  roll rows = json.parse("[{\"to\": null, \"n\": 6}, {\"to\": null, \"n\": 7}]")
+  rows[0].to = rows[1]
+  rows[1].to = rows[0]
+  snuff rows[0].to.to.n
+}
+
+pull by_a_key_nobody_knows(n) {
+  roll by = {n: n}
+  by[KEYS[0]] = by
+  snuff by[KEYS[0]].n
+}
+
+pull by_a_table_of_tables(n) {
+  roll by = {}
+  by.rows = []
+  by.rows.push({of: null, n: n})
+  by.rows[0].of = by
+  snuff by.rows[0].of.rows.len()
+}
+
+pull by_both_ends(n) {
+  # A list that is walked both ways, its links made in a loop.
+  roll first = {before: null, next: null, n: n}
+  roll last = first
+  for i in 0..3 {
+    stick one = {before: last, next: null, n: i}
+    last.next = one
+    last = one
+  }
+  snuff first.next.next.before.n
+}
+
+pull by_a_finally(n) {
+  roll a = {to: null, n: n}
+  roll c = {of: null}
+  try {
+    c.of = a
+  } finally {
+    a.to = c
+  }
+  snuff a.to.of.n
+}
+
+pull by_its_own_child(n) {
+  # What goes in is who has the list, and nobody reads it after that.
+  roll a = {kids: [], n: n}
+  a.kids.push(a)
+  snuff n
+}
+
+pull by_a_child_that_takes_it(n) {
+  # The variable gives its own holder away, and has the value for a moment more.
+  roll a = same({kids: [], n: n})
+  a.kids.push(a)
+  a = null
+  snuff n
+}
+
+pull by_a_field_that_takes_it(n) {
+  roll a = same({of: {up: null}, n: n})
+  a.of.up = a
+  a = null
+  snuff n
+}
+
+pull by_a_child_of_its_own(n) {
+  roll a = same({kids: [], n: n})
+  a.kids.push(a)
+  snuff n
+}
+
+# (What is caught is caught by the interpreter. So whoever fills it in is a function.)
+pull fills_what_was_caught(x, y) {
+  x.of.to = y
+}
+
+pull by_who_was_caught(n) {
+  # Filled in by the name that the error has for it.
+  roll a = {to: null, n: n}
+  roll c = {of: a}
+  roll found = null
+  try {
+    cough {message: "one", of: a}
+  } ashtray e {
+    found = e
+  }
+  fills_what_was_caught(found, c)
+  snuff a.to.of.n
+}
+
+roll waits = null
+
+pull fills_with_what_waits(x) {
+  x.to = waits
+  snuff x
+}
+
+pull by_steps(n) {
+  # The runtime calls it with what the step before gave, and the script with something else.
+  roll a = {to: null, n: n}
+  waits = {of: a}
+  fills_with_what_waits({to: null})
+  light([pack() => a, fills_with_what_waits])
+  waits = null
+  snuff a.to.of.n
+}
+
+pull fills_what_steps_gave(x, y) {
+  x.to = y
+}
+
+# (It captures no list and no map. What a function captured is found from that one.)
+pull what_waits() {
+  snuff waits
+}
+
+pull by_what_steps_gave(n) {
+  roll a = {to: null, n: n}
+  waits = a
+  roll c = {of: a}
+  fills_what_steps_gave(light([what_waits]).result, c)
+  waits = null
+  snuff a.to.of.n
+}
+
+# Both were made here a moment ago, and nobody else has either. But one has been put somewhere before it
+# gets the other: by a store, in a literal, on one of two ways, by who was called.
+pull by_what_was_put_away(n) {
+  roll a = {to: null, n: n}
+  roll b = {of: null, n: n}
+  a.to = b
+  b.of = a
+  snuff a.to.of.n
+}
+
+pull by_a_part_of_a_literal(n) {
+  roll b = {of: null, n: n}
+  roll a = {to: b, by: KEYS}
+  b.of = a
+  snuff a.to.of.to.n
+}
+
+pull by_one_of_two_ways(n) {
+  roll a = same({to: null, n: n})
+  roll b = {of: null, n: n}
+  if n % 2 == 0 {
+    a.to = b
+  }
+  b.of = a
+  snuff a.n
+}
+
+pull by_who_was_called(n) {
+  roll a = same({to: null, n: n})
+  roll b = {of: null, n: n}
+  fills(a, b)
+  b.of = a
+  snuff a.to.of.n
+}
+
+pull by_a_word_that_was_right(n) {
+  # `b` says at first that it leads nowhere. It lies in `c` when `a` gets that one.
+  roll a = same({to: null, n: n})
+  roll b = {of: null}
+  b.of = a
+  roll c = same([b, KEYS])
+  a.to = c
+  snuff a.to[0].of.n
+}
+
+pull by_the_first_of_a_literal(n) {
+  # The runtime makes the first map that a literal makes, and says at once where its parts lead.
+  roll m = {a: {v: 1}, b: null}
+  roll low = {up: null}
+  m.b = low
+  roll w = same({to: null, n: n})
+  w.to = m
+  low.up = w
+  snuff w.to.b.up.n
+}
+
+pull by_a_word_of_its_own(n) {
+  roll a = same({to: null, n: n})
+  roll b = {of: null}
+  b.of = a
+  a.to = b
+  snuff a.to.of.n
+}
+
+# What goes in is a link of the way to where it goes, and that is cut right behind. So nobody has
+# counted it again when the question comes.
+pull cuts_a_link(a, nothing) {
+  stick o = a.of
+  o.in.up = o
+  a.of = nothing
+  snuff a.n
+}
+
+pull changes_a_link(a, other) {
+  stick o = a.of
+  o.in.up = a.of
+  a.of = other
+  snuff a.n
+}
+
+pull by_a_cut(n) {
+  roll all = 0
+  for i in 0..2 {
+    all += cuts_a_link({of: {in: {up: null}}, n: n}, null)
+    all += changes_a_link({of: {in: {up: null}}, n: n}, {in: null})
+  }
+  snuff all
+}
+
+stick WAYS = [
+  by_map,
+  by_filter,
+  by_find,
+  by_reduced,
+  by_begun,
+  by_made,
+  by_flat,
+  by_slice,
+  by_copy,
+  by_back,
+  by_sum,
+  by_sorted,
+  by_popped,
+  by_got,
+  by_instead,
+  by_first,
+  by_zipped,
+  by_numbered,
+  by_chunk,
+  by_inserted,
+  by_extended,
+  by_pushed,
+  by_two,
+  by_values,
+  by_all_values,
+  by_entries,
+  by_copied,
+  by_merged,
+  by_asked,
+  by_or_else,
+  by_put,
+  by_taken,
+  by_by_a_key,
+  by_coalesced,
+  by_called,
+  by_own,
+  by_like_ours,
+  by_handed,
+  by_through,
+  by_environment,
+  by_a_second_name,
+  by_a_name_in_a_list,
+  by_a_name_that_a_function_has,
+  by_a_name_of_later,
+  by_whoever_gets_it,
+  by_an_error,
+  by_what_an_error_has,
+  by_a_row_of_data,
+  by_two_rows_of_data,
+  by_a_key_nobody_knows,
+  by_a_table_of_tables,
+  by_both_ends,
+  by_a_finally,
+  by_its_own_child,
+  by_a_child_that_takes_it,
+  by_a_field_that_takes_it,
+  by_a_child_of_its_own,
+  by_who_was_caught,
+  by_steps,
+  by_what_steps_gave,
+  by_what_was_put_away,
+  by_a_part_of_a_literal,
+  by_one_of_two_ways,
+  by_who_was_called,
+  by_a_word_that_was_right,
+  by_the_first_of_a_literal,
+  by_a_word_of_its_own,
+  by_a_cut,
+]
+
+roll all = []
+for way in WAYS {
+  for n in 0..3 {
+    all.push(way(n))
+  }
+}
+exhale all.join(" ")

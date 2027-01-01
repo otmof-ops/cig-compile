@@ -559,10 +559,10 @@ struct Making<'a> {
     kept: Option<(Asked, Flags, usize)>,
     /// What the next step reads by itself. The registers of its address are held until then.
     unread: Option<Unread>,
-    /// The register whose word the flags tell of, all eight bytes, and how
+    /// The register whose word the flags tell of, so many bytes of it, and how
     /// long the code was when they did. In this block: one that comes by
     /// another way has other flags.
-    told: Option<(Reg, usize)>,
+    told: Option<(Reg, Size, usize)>,
     /// The registers the instruction in hand has, a bit each.
     held: u32,
     /// Those of them that are held for nothing but what they have, which was copied into another one:
@@ -2795,7 +2795,7 @@ impl Making<'_> {
                         self.asm.mov_i(SPARE, n);
                         self.asm.test(size, SPARE, SPARE);
                     }
-                    Place::Reg(r) if size == Size::Q && self.is_told(r) => {}
+                    Place::Reg(r) if self.is_told(r, size) => {}
                     Place::Reg(r) => self.asm.test(size, r, r),
                     _ => return Err("a float asked whether it is zero".to_string()),
                 }
@@ -2914,7 +2914,7 @@ impl Making<'_> {
                     IntCC::SignedGreaterThanOrEqual => Some(Cc::Ns),
                     _ => None,
                 };
-                if let (Some(known), Size::Q, true) = (known, size, self.is_told(a)) {
+                if let (Some(known), true) = (known, self.is_told(a, size)) {
                     self.used(x);
                     return Ok(Flags::One(known));
                 }
@@ -3450,16 +3450,16 @@ impl Making<'_> {
         Ok(to)
     }
 
-    /// Whether the flags tell of what is in the register, as a test of it
-    /// would.
-    fn is_told(&self, r: Reg) -> bool {
-        self.told == Some((r, self.asm.code.len()))
+    /// Whether the flags tell of what is in the register, as a test of so many
+    /// bytes of it would.
+    fn is_told(&self, r: Reg, size: Size) -> bool {
+        self.told == Some((r, size, self.asm.code.len()))
     }
 
     /// The flags tell of what was just made in a register, and do until the
     /// next instruction.
     fn tells(&mut self, r: Reg, size: Size) {
-        self.told = (size == Size::Q).then_some((r, self.asm.code.len()));
+        self.told = Some((r, size, self.asm.code.len()));
     }
 
     /// Nothing that is still needed is in the register: it goes to another

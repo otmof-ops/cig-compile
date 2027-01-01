@@ -15,6 +15,11 @@
 //!
 //! Some loops write to a list that certain registers hold all the time. There whoever begins the
 //! loop looks whether it's the one that is walked, machine code as the VM does.
+//!
+//! **A call in place knows more than its function does.** `pull each(xs, f) { for x in xs { f(x) } }`
+//! has to take a copy, since `f` may write to the list. Where it's in place with a function that it's
+//! handed, that one is known, and so is what it writes to ([`with`]). The VM goes on in the middle of
+//! such a loop with the same function in the same register, so it's as safe as any other.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -23,7 +28,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::Operand;
-use cigscript::walks::{of_a_loop, writes_to_none, Code, Program, Through, Writes};
+use cigscript::walks::{of_a_loop, of_a_loop_with, writes_to_none, Code, Program, Through, Writes};
 
 /// The loops of a function that may walk a list itself, by the pcs of their `iterprep`s: each with
 /// the registers that mustn't hold that list when it begins.
@@ -64,6 +69,23 @@ impl Walks {
     /// itself.
     pub(crate) fn at(&self, (func, pc): (u32, u32)) -> Option<&[Through]> {
         self.0.get(&func)?.get(&pc).map(Vec::as_slice)
+    }
+}
+
+/// The registers of the loop that the `iterprep` at `pc` of `func` begins, if it may walk its list
+/// itself where these registers of `func` hold these functions from the first instruction to the
+/// last.
+pub(crate) fn with(
+    functions: &[&Function],
+    (func, pc): (u32, u32),
+    hold: &BTreeMap<u32, u32>,
+) -> Option<Vec<Through>> {
+    let module = Module::of(functions);
+    let d = module.instrs(func)?.get(pc as usize)?.as_ref()?;
+    match of_a_loop_with(&module, func, d, hold) {
+        Writes::Nothing => Some(Vec::new()),
+        Writes::Only(through) => Some(through),
+        Writes::Anything => None,
     }
 }
 

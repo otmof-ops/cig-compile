@@ -38,8 +38,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 pub(super) const LONGER: i64 = 16;
 
 /// How the searches come in a run, for what only a search lets go of: an object that holds itself
-/// by a longer way (cig-script's decision 0027). Nobody but the generated programs of such objects
-/// has many of those.
+/// by a longer way (cig-script's decision 0027), or data that does (0050). Nobody but the generated
+/// programs of such things has many of those.
 ///
 /// They come after so many functions that were made and so many variables whose call has ended. That
 /// is a clock, and native code's goes a little differently, since it lets go of a call's registers
@@ -47,15 +47,16 @@ pub(super) const LONGER: i64 = 16;
 /// be more at a time or less, as many as wait. That's no value that is kept too long.
 ///
 /// So every other one of these programs runs with a look at all of them at each function that is
-/// made (`CIG_LOOKS`, which a build that counts knows). Nothing waits then, and [`LONGER`] is what
-/// there may be, as for any other script. The rest run as they ship, and [`Pace::waits`] is.
-/// The script of the corpus that's about a look at the wrong moment has one at each function, too, and
-/// so have the programs of [`super::looped`]: some of their objects go only with a look.
+/// made, and at each list or map that is put where it may close a ring (`CIG_LOOKS`, which a build
+/// that counts knows). Nothing waits then, and [`LONGER`] is what there may be, as for any other
+/// script. The rest run as they ship, and [`Pace::waits`] is. The scripts of the corpus that are about
+/// a look at the wrong moment have one each time, too, and so have the programs of
+/// [`super::looped`]: some of their objects go only with a look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pace {
     /// Any other script.
     Any,
-    /// A look at each function that is made.
+    /// A look at each function that is made, and at each store that may close a ring.
     Always,
     /// The runtime's own.
     Its,
@@ -66,17 +67,26 @@ pub(super) enum Pace {
 
 impl Pace {
     pub(super) fn of(script: &str) -> Pace {
+        let about_a_look = [
+            "walk/what-hangs-on-what-holds-itself.cig",
+            "walk/what-was-read-out-of-two.cig",
+            "walk/what-hangs-on-a-tree-that-holds-itself.cig",
+            "walk/data-that-holds-itself.cig",
+            "walk/rings-that-one-store-closes.cig",
+            "walk/rings-by-every-way.cig",
+            "walk/rings-by-a-name-that-maps-have.cig",
+        ];
         // An object of `looped` lies in a variable that its own functions share.
         let is_looked_at = script.starts_with("looped-random/")
-            || script.ends_with("walk/what-hangs-on-what-holds-itself.cig")
-            || script.ends_with("walk/what-was-read-out-of-two.cig");
+            || about_a_look.iter().any(|name| script.ends_with(name));
         if is_looked_at {
             return Pace::Always;
         }
         if script.starts_with("held-random/") {
             return Pace::Held;
         }
-        let seed = script.strip_prefix("rings-random/");
+        let families = ["rings-random/", "linked-random/"];
+        let seed = families.iter().find_map(|of| script.strip_prefix(of));
         match seed.map(|seed| seed.ends_with(['0', '2', '4', '6', '8'])) {
             None => Pace::Any,
             Some(true) => Pace::Always,

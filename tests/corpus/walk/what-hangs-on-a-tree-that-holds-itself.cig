@@ -1,0 +1,105 @@
+# One node of a tree is read on, and nobody keeps the tree. Its nodes name their parent, so the tree still has holders
+# when the place where it lay gets something else: itself. The runtime hears of the next store, and may let go of it.
+pull grown(n, d, up) {
+  stick node = {n: n % 10 + 1, to: [], up: up}
+  for j in 0..d { node.to.push(grown(n + j, d - 1, node)) }
+  snuff node
+}
+pull part(n) { snuff grown(n, 1 + n % 3, null).to[0] }
+# The field is new, and the runtime puts it there the first time. `a` is read once more behind that.
+pull tied(a, b) {
+  a.peer = b
+  snuff a.n + b.n
+}
+pull ties(n) {
+  roll t = 0
+  roll o = part(t)
+  for turn in 0..n {
+    stick p = part(t)
+    t += tied(p, o)
+  }
+  snuff t
+}
+# A node may lack such a field for all that the code can tell, so the one above goes on behind the runtime.
+pull along(x) {
+  roll at = x
+  roll s = x.n
+  for j in 0..7 {
+    if at.to.len() > 0 { at = at?.other ?? (at?.to ?? [null])[0] }
+    s = (s * 3 + at.n + j) % 1009
+  }
+  snuff s
+}
+pull walks(n) {
+  roll t = 0
+  for turn in 0..n { t += along(part(t)) }
+  snuff t
+}
+# The first of a pile goes into something that nobody reads again, and that holds itself. It lies in the pile's place
+# still, and both have one holder between them, until the next one comes there.
+pull taken_off(pile) {
+  stick x = {n: 1, d: {n: 2, x: null, next: null}}
+  stick d = x.d
+  d.x = x
+  stick first = pile.to
+  d.next = first
+  pile.to = first.next
+  snuff first.n
+}
+pull taken_apart(n) {
+  roll t = 0
+  for turn in 0..n {
+    stick pile = {to: null}
+    for i in 0..4 { pile.to = {n: i, next: pile.to, l: [i], m: {n: i}} }
+    while pile.to != null { t += pile.to.m.n + taken_off(pile) }
+  }
+  snuff t
+}
+# `x` hangs on `y`, and that one on `z`. When it's taken out there nobody has `y` but itself. On a way that ends by itself
+# it was read out of `keep` as well, and on the other one it doesn't hang on that.
+pull leaves_z(z, keep, rare) {
+  stick y = z.f
+  stick x = y.g
+  if rare {
+    keep[0] = y
+    stick w = keep[0]
+    snuff w.n
+  }
+  z.f = null
+  stick o = {n: 2, me: null}
+  o.me = o
+  stick others = [{n: 1000, l: [1, 2]}, {n: 2000, l: [3, 4]}]
+  snuff x.n + x.l[0] + others[0].n + z.n
+}
+# The same, and the two ways come together again. Behind that nobody can say that `keep` has it.
+pull comes_together(z, keep, rare) {
+  stick y = z.f
+  stick x = y.g
+  z.f = null
+  if rare {
+    keep[0] = x
+    stick w = keep[0]
+    keep[1] = w.n
+  }
+  stick o = {n: 2, me: null}
+  o.me = o
+  stick others = [{n: 1000, l: [1, 2]}, {n: 2000, l: [3, 4]}]
+  snuff x.n + x.l[0] + others[0].n + z.n
+}
+pull held_by_itself(n) {
+  stick y = {n: n, g: {n: n % 7, l: [n]}, me: null}
+  y.me = y
+  snuff {n: 1, f: y}
+}
+pull all_leave(n) {
+  roll t = 0
+  stick keep = [null, 0]
+  for i in 0..n {
+    stick z = held_by_itself(i)
+    t += leaves_z(z, keep, i % 4 == 3) + z.n
+    stick q = held_by_itself(i + 1)
+    t += comes_together(q, keep, i % 4 == 3) + q.n
+  }
+  snuff t + keep[0].n + keep[1]
+}
+exhale ties(150), walks(20), taken_apart(20), all_leave(100)

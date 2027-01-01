@@ -1,0 +1,56 @@
+# What is known of a key that isn't there ends where a field of that name is written, and what is
+# known of a map under one name ends where it gets the field by another.
+
+# Asked by a text, written as a field.
+pull given(m, k) {
+  roll t = 0
+  if not m.has(k) {
+    m.x = 5
+    if m.has(k) { t += m[k] } else { t -= 1000 }
+  }
+  snuff t + m.len()
+}
+
+# The same of a map that is made here.
+pull made(k, n) {
+  roll t = 0
+  stick m = {a: n}
+  if not m.has(k) {
+    m.x = 7
+    if m.has(k) { t += m[k] } else { t -= 100 }
+  }
+  m.y = 1
+  if m.has(k) { t += 10 }
+  snuff t + m.len()
+}
+
+# Two names of one map: it has no such field by the one, and gets it by the other.
+pull twice(n) {
+  stick m = {a: n}
+  stick all = [m, {a: 1}]
+  stick b = all[n % 2]
+  roll t = b?.x ?? 100
+  m.x = n
+  t += b?.x ?? 200
+  m.x = 3
+  t += b?.x ?? 300
+  snuff t + b.a
+}
+
+# And of two maps from elsewhere.
+pull both(m, b, n) {
+  roll t = b?.x ?? 100
+  m.x = n
+  t += b?.x ?? 200
+  if b.has("x") { t += 1 }
+  snuff t
+}
+
+roll sum = 0
+for i in 0..4000 {
+  sum += given({a: i}, "x") + given({a: i}, "z") + made("x", i) + made("y", i) + made("z", i)
+  sum += twice(i)
+  stick one = {a: i}
+  sum += both(one, one, i % 7) + both({a: 1}, {a: 2}, i) + both({a: 1}, {a: 2, x: 4}, i)
+}
+exhale sum

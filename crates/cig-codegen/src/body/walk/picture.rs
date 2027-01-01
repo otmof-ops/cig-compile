@@ -164,6 +164,12 @@ impl Reg {
         !self.stored && self.what.may_own()
     }
 
+    /// Whether a register's place is one of those that hold what it has: its own, or that of the
+    /// register which lent it.
+    pub(super) fn is_ones_own(&self) -> bool {
+        self.stored || matches!(self.by, By::Place(_))
+    }
+
     /// It is lent what a field, an item or nobody knows what has, which may go with
     /// something else.
     pub(super) fn may_lose_it(&self) -> bool {
@@ -316,13 +322,26 @@ impl Reg {
     };
 }
 
+/// A list or a map that was made a moment ago.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Fresh {
+    pub(super) block: Value,
+    /// Others of these lie in it ([`Walk::parts_of`]).
+    pub(super) has_parts: bool,
+    /// Its state says that it leads nowhere ([`block::LEAF`]).
+    pub(super) says: bool,
+}
+
 /// A list or a map that was read out of another on the way here.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct ReadOut {
     pub(super) what: Value,
-    /// What it was read out of, and by which field or as an item.
+    /// What it was read out of, by which field or as an item, and the instruction that did it.
     pub(super) of: Value,
     pub(super) by: By,
+    pub(super) pc: u32,
+    /// The register whose place held that one then.
+    pub(super) held: Option<u32>,
     /// Nothing has gone from such a place since, so it's there still.
     pub(super) lies: bool,
 }
@@ -452,8 +471,6 @@ pub(super) struct Picture {
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
-    /// What was read out of which list or map since ways came together, each once: the last time.
-    pub(super) read_out: Vec<ReadOut>,
     /// The tags of values that are ints or floats, whichever: something was reckoned with
     /// them that nothing else can do, and the way goes on. They own no memory.
     pub(super) numbers: Vec<Value>,
@@ -473,6 +490,12 @@ pub(super) struct Picture {
     pub(super) bytes: Vec<(What, Value)>,
     /// Indexes that name an item for certain, each with how many of them there are.
     pub(super) inside: Vec<(Value, Value)>,
+    /// The lists and the maps that this body made since ways came together, of numbers, texts and
+    /// one another, as long as nobody else can have a name for one ([`Walk::keeps_what_is_fresh`]).
+    /// So none of them leads anywhere else ([`Walk::tells`]).
+    pub(super) fresh: Vec<Fresh>,
+    /// What was read out of which list or map since ways came together, each once: the last time.
+    pub(super) read_out: Vec<ReadOut>,
     /// In a loop that counts: where its index stops ([`Most`]).
     pub(super) most: Option<Least>,
     /// How many steps were taken for what is still to come in this block.
@@ -539,7 +562,6 @@ impl Picture {
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
-            read_out: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
             unheld: self.unheld.clone(),
@@ -547,11 +569,18 @@ impl Picture {
             truths: Vec::new(),
             bytes: Vec::new(),
             inside: Vec::new(),
+            fresh: Vec::new(),
+            read_out: Vec::new(),
             most: None,
             ahead: self.ahead,
             is_over: self.is_over,
             innermost,
         }
+    }
+
+    /// What `what` was read out of last, on the way here.
+    pub(super) fn came_from(&self, what: Value) -> Option<ReadOut> {
+        self.read_out.iter().find(|out| out.what == what).copied()
     }
 
     /// `out` was read a moment ago.
@@ -582,6 +611,7 @@ impl Picture {
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
+        self.fresh.clear();
         self.goes_from(None);
         self.maps.clear();
         self.forget_lists();
@@ -741,6 +771,8 @@ pub(super) struct Head {
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,
+    /// As [`Picture::read_out`].
+    pub(super) read_out: Vec<ReadOut>,
     /// As [`Picture::inside`] and [`Picture::most`].
     pub(super) inside: Vec<(Value, Value)>,
     pub(super) stops: Option<Least>,

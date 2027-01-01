@@ -8,8 +8,12 @@
 //! `memcmp` and `bcmp` go the same way in every static build
 //! (`cig_copy::take_compare!`): musl compares two texts a byte at a time.
 //!
-//! And `cig-runtime` begins where `cig` does (`cigscript::begins_at_once!`): every
-//! program is made of it, and pays for its start.
+//! And the unwinder says nothing beside what a crash has to say
+//! (`cigscript::unwinds_quietly!`).
+//!
+//! And all three begin where `cig` does (`cigscript::begins_at_once!`): every program
+//! is made of `cig-runtime` and pays for its start, and a script's first run starts
+//! `cig-cherry`.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -18,13 +22,17 @@ fn main() {
         for name in ["memcmp", "bcmp"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
         }
+        // 32-bit ARM unwinds in a way of its own.
+        if cfg("CARGO_CFG_TARGET_POINTER_WIDTH") == "64" {
+            println!("cargo:rustc-link-arg-bins=-Wl,--wrap=_Unwind_GetLanguageSpecificData");
+        }
     }
     if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
         for name in ["memcpy", "memmove"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
         }
         for flag in ["--entry=cig_entry", "-z,pack-relative-relocs"] {
-            println!("cargo:rustc-link-arg-bin=cig-runtime=-Wl,{flag}");
+            println!("cargo:rustc-link-arg-bins=-Wl,{flag}");
         }
     }
 }

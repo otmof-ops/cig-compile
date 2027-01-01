@@ -503,6 +503,7 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            read_out: Vec::new(),
             inside: Vec::new(),
             stops: None,
             most: None,

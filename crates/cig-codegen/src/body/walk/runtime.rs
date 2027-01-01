@@ -283,6 +283,13 @@ impl Walk<'_> {
         (gave[0], gave[1])
     }
 
+    /// The same of one that gives nothing.
+    pub(super) fn helper_of_none(&mut self, b: &mut Builder, at: i32, sig: Sig, args: &[Value]) {
+        self.is_innermost(b);
+        self.asks_on(b, at, sig, args);
+        self.is_innermost_still(b);
+    }
+
     /// The interpreter runs from `from` while it is in front of `to`: the stop it
     /// gives. The frame has to be whole.
     pub(super) fn run(&mut self, b: &mut Builder, from: u32, to: u32) -> Value {
