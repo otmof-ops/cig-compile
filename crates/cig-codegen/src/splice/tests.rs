@@ -240,11 +240,14 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
             n => one.calls[n as usize - 1].placed.func,
         };
         let d = decode(&functions[caller as usize].instrs, call.placed.pc).expect("a call");
-        assert_eq!(d.op, Op::CALLF);
-        assert_eq!(
-            functions[caller as usize].callees[d.c as usize],
-            call.placed.func
-        );
+        // (Whom a `call` calls is said by whoever called the function around it.)
+        assert!(matches!(d.op, Op::CALLF | Op::CALL), "{:?}", d.op);
+        if d.op == Op::CALLF {
+            assert_eq!(
+                functions[caller as usize].callees[d.c as usize],
+                call.placed.func
+            );
+        }
         firsts.push(firsts[around as usize] + d.a + 1);
     }
     let mut last = None;
@@ -253,8 +256,11 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
         let of = functions[one.function_at(d.pc, func) as usize];
         if !at.added {
             let from = decode(&of.instrs, at.pc).expect("an instruction");
-            assert_eq!(d.op, from.op, "pc {} is {at:?}", d.pc);
-            if matches!(d.op.info().a, OperandKind::Reg | OperandKind::RegRange) {
+            // (What a function captured that nobody made lies in a register around.)
+            let is_around = d.op == Op::MOV && matches!(from.op, Op::GETUP | Op::SETUP);
+            assert!(is_around || d.op == from.op, "pc {} is {at:?}: {d:?}", d.pc);
+            let is_set = is_around && from.op == Op::SETUP;
+            if !is_set && matches!(d.op.info().a, OperandKind::Reg | OperandKind::RegRange) {
                 let to = from.a + firsts[at.within as usize];
                 let lent = Lent { to, from: d.a };
                 let read = one.read(d.pc);
@@ -264,9 +270,16 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
         // A function made there is the one its place makes, and captures what
         // that one does where the call has it.
         if d.op == Op::CLOSURE {
-            let theirs = decode(&of.instrs, at.pc).expect("an instruction");
             let made = &one.f.children[d.b_u as usize];
-            let theirs = &of.children[theirs.b_u as usize];
+            // (Behind a `closure` that makes nothing it has that one's place, up to the call.)
+            let (_, theirs) = decode_table(&of.instrs).expect("it decodes");
+            let theirs = theirs.iter().flatten().filter(|it| it.pc >= at.pc);
+            let mut theirs = theirs.filter(|it| it.op == Op::CLOSURE);
+            let theirs = theirs.find(|it| match at.added {
+                true => of.children[it.b_u as usize].instrs == made.instrs,
+                false => it.pc == at.pc,
+            });
+            let theirs = &of.children[theirs.expect("its closure").b_u as usize];
             assert_eq!((&made.name, &made.instrs), (&theirs.name, &theirs.instrs));
             for (has, had) in made.upvalues.iter().zip(&theirs.upvalues) {
                 let to = u32::from(had.index) + firsts[at.within as usize];
@@ -283,7 +296,15 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
             assert!(first == d.pc || is_asked, "pc {}, and first {first}", d.pc);
             assert!(last < Some(at.pc), "its own are in their order");
             last = Some(at.pc);
-            assert_eq!(one.own_at(d.pc), at.pc);
+            // What gives a variable a cell that needs none is left out. Whoever goes on behind it
+            // does that first.
+            let goes_on = one.own_at(d.pc);
+            let mut before = (goes_on..at.pc).map(|pc| decode(&of.instrs, pc).expect("one word"));
+            assert!(
+                goes_on <= at.pc && before.all(|d| d.op == Op::CELLNEW),
+                "pc {}: {goes_on}",
+                d.pc
+            );
         }
         // Where one is run and the next one is another function's, the runtime
         // stands at the call that starts there.
@@ -489,9 +510,7 @@ fn a_builtin_walks_with_a_function_that_is_known() {
         // Functions of two arguments, and of none.
         "exhale xs.map(pack(x, y) => x)",
         "pull g() {\n  snuff 1\n}\nexhale xs.map(g)",
-        // One that writes to a variable of the function around, and one that shares one with a
-        // function of its own.
-        "roll c = 0\nexhale xs.map(pack(x) { c += x; snuff c })",
+        // One that shares a variable with a function of its own.
         "exhale xs.map(pack(x) { roll y = x; stick g = pack() { y += 1; snuff y }; snuff g() })",
     ] {
         assert_eq!(is(rest), Vec::<bool>::new(), "{rest}");
@@ -764,10 +783,11 @@ fn same_through(source: &str, names: &[&str], taken: &str) -> usize {
 #[test]
 fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
     // What the first function calls in place has loans of its own: the second
-    // one's arguments are still the call's.
+    // one's arguments are still the call's. (A map has the function that is handed
+    // over, so that nobody knows which it is.)
     let nested = |taken: &str| {
         format!(
-            "pull ends(xs) {{\n  snuff [xs[0], xs.len()]\n}}\npull both(a, b) {{\n  snuff [a, b]\n}}\npull one(xs, i) {{\n  snuff ends(both(i, xs.slice(0, 2)))\n}}\npull two(xs, i) {{\n  snuff both(xs.slice(1, 3), ends(xs))\n}}\npull with(f, xs, i) {{\n  snuff f(xs, i)\n}}\nfor i in 0..3 {{\n  exhale with({taken}, [i, 7, 8, 9], i)\n}}\n"
+            "pull ends(xs) {{\n  snuff [xs[0], xs.len()]\n}}\npull both(a, b) {{\n  snuff [a, b]\n}}\npull one(xs, i) {{\n  snuff ends(both(i, xs.slice(0, 2)))\n}}\npull two(xs, i) {{\n  snuff both(xs.slice(1, 3), ends(xs))\n}}\npull with(f, xs, i) {{\n  snuff f(xs, i)\n}}\nstick of = {{f: {taken}}}\nfor i in 0..3 {{\n  exhale with(of.f, [i, 7, 8, 9], i)\n}}\n"
         )
     };
     for taken in ["one", "two"] {
@@ -778,12 +798,56 @@ fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
     }
     // Ways on that return early or give nothing, a register the function reads
     // first, an argument that one of them writes, and an error in the middle.
-    let ways = "pull early(x, y) {\n  if x > 1 {\n    snuff y\n  }\n  x = x + 10\n  snuff x\n}\npull none(x, y) {\n  if x == 0 {\n    snuff\n  }\n  roll z = null\n  if y == 3 {\n    z = x\n  }\n  snuff z\n}\npull apart(x, y) {\n  snuff 10 / (x - 2) + y\n}\npull with(f, x, y) {\n  stick a = f(x, y)\n  snuff [a, x, y, f(y, x)]\n}\nfor i in 0..5 {\n  try {\n    exhale with(TAKEN, i, 3)\n  } ashtray e {\n    exhale e.message\n  }\n}\n";
+    let ways = "pull early(x, y) {\n  if x > 1 {\n    snuff y\n  }\n  x = x + 10\n  snuff x\n}\npull none(x, y) {\n  if x == 0 {\n    snuff\n  }\n  roll z = null\n  if y == 3 {\n    z = x\n  }\n  snuff z\n}\npull apart(x, y) {\n  snuff 10 / (x - 2) + y\n}\npull with(f, x, y) {\n  stick a = f(x, y)\n  snuff [a, x, y, f(y, x)]\n}\nstick of = {f: TAKEN}\nfor i in 0..5 {\n  try {\n    exhale with(of.f, i, 3)\n  } ashtray e {\n    exhale e.message\n  }\n}\n";
     for taken in ["early", "none", "apart"] {
         let source = ways.replace("TAKEN", taken);
         let written = same_through(&source, &["early", "none", "apart"], taken);
         // And with it in the top level's `try`.
         assert_eq!(written, 4, "both calls of `with`, for {taken}");
+    }
+}
+
+/// The runtime makes a frame of every call around the one that machine code makes, and it finds the
+/// function of a call through a value in the register that the call has it in. So the function stays
+/// there wherever something in it calls another: its own instructions do, or the function that a
+/// builtin's walk in it has in place does, however deep that lies.
+#[test]
+fn a_call_through_a_value_has_its_function_where_a_frame_of_it_is_made() {
+    let later =
+        "pull later(v) {\n  LONG\n  snuff v\n}\n".replace("LONG", &"v = v + 1\n".repeat(90));
+    for (walks, has_calls) in [
+        ("xs.map(pack(x) => later(x))", true),
+        ("xs.filter(pack(x) => later(x) > 9)", true),
+        ("xs.map(pack(x) => [x].map(pack(y) => later(y)))", true),
+        ("xs.map(pack(x) => x * 2)", false),
+        ("later(xs[0])", true),
+        ("xs[0]", false),
+    ] {
+        let source = format!(
+            "{later}pull goes(xs) {{\n  snuff {walks}\n}}\npull with(f, xs) {{\n  snuff f(xs)\n}}\nstick of = {{f: goes}}\nexhale with(of.f, [7, 8])\n"
+        );
+        let module = module(&source);
+        let functions = functions(&module);
+        let number = |name: &str| functions.iter().position(|f| f.name == name).expect(name) as u32;
+        let (goes, with) = (number("goes"), number("with"));
+        let (_, code) = decode_table(&functions[with as usize].instrs).expect("it decodes");
+        let mut calls = code.into_iter().flatten().filter(|d| d.op == Op::CALL);
+        let call = calls.next().expect("a call through a value");
+        let bares = Bares::of(&functions, [((with, call.pc), vec![goes])].into_iter());
+        let one =
+            splice(&bares, with, &BTreeSet::from([call.pc]), &NONE).expect("it goes in place");
+        let around: BTreeSet<u32> = one
+            .instructions()
+            .filter(|(_, at)| at.within != 0)
+            .flat_map(|(pc, _)| one.functions_around(pc))
+            .collect();
+        let want: BTreeSet<u32> = has_calls.then_some(call.a).into_iter().collect();
+        assert_eq!(around, want, "{walks}");
+        // It's written there: nobody is lent it from elsewhere.
+        assert!(
+            !has_calls || lent(&one).iter().all(|(to, _)| *to != call.a),
+            "{walks}"
+        );
     }
 }
 
@@ -1538,6 +1602,421 @@ fn a_function_with_a_loop_goes_in_place_if_it_calls_nobody() {
             .count() as u32
     };
     assert_eq!((of(1), of(2)), (LOOPS / size, 1), "each of {size}");
+}
+
+/// Walks that a script writes itself, and a function that has no loop.
+const ITS_OWN: &str = "pull fold(xs, f) {\n  roll t = 0\n  for x in xs { t = f(t, x) }\n  snuff t\n}\npull of(o, f) {\n  snuff fold(o.items, f)\n}\npull first(xs, f) {\n  for x in xs { if f(x) { snuff x } }\n  snuff null\n}\npull both(xs, f, g) {\n  roll t = []\n  for x in xs { t = t + [f(g(x))] }\n  snuff t\n}\npull pairs(xs, f) {\n  roll t = 0\n  for x in xs { for y in xs { t += f(x, y) } }\n  snuff t\n}\npull twice(f, x) { snuff f(f(x)) }\n";
+
+/// A function with a loop that calls whom it's handed goes in place where it's known who that is, and
+/// that one goes in with it. Nobody asks which function it is.
+#[test]
+fn a_walk_of_the_scripts_own_goes_in_place_with_its_function() {
+    let calls = [
+        ("exhale fold([1, 2, 3], pack(t, x) => t * 2 + x)", 2),
+        ("exhale fold([], pack(t, x) => t * 2 + x)", 2),
+        // Handed on.
+        ("exhale of({items: [4, 5]}, pack(t, x) => t * 2 + x)", 3),
+        (
+            "exhale first([1, 2, 3, 4], pack(x) => x > 2), first([1], pack(x) => x > 2)",
+            4,
+        ),
+        (
+            "exhale both([1, 2], pack(x) => x + 1, pack(x) => x * 10)",
+            3,
+        ),
+        ("exhale pairs([1, 2, 3], pack(x, y) => x * y)", 2),
+        ("exhale twice(pack(x) => [x], 5)", 3),
+        // By a variable that has one function on every way.
+        (
+            "stick f = pack(t, x) => t + x\nfor i in 0..3 { exhale fold([i, i], f) }",
+            2,
+        ),
+        // An error in it, and one of the walk.
+        ("exhale fold([1, 2, \"x\"], pack(t, x) => t + x)", 2),
+        ("exhale fold(3, pack(t, x) => t + x)", 2),
+        // One in the function that another is handed.
+        (
+            "exhale fold([[1, 2], [3]], pack(t, xs) => t + fold(xs, pack(t, x) => t * 10 + x))",
+            4,
+        ),
+    ];
+    for (call, many) in calls {
+        let source = format!("{ITS_OWN}{call}\n");
+        assert_eq!(same_in_place(&source), many, "{call}");
+        let one = spliced(&module(&source), 0).expect("calls in place");
+        assert!(one.asks.is_empty(), "{call}");
+        assert_eq!(one.captured(), [], "{call}");
+    }
+}
+
+/// How many functions a call in place of function `func` of `source` is handed that aren't made.
+fn unmade(source: &str, func: u32) -> usize {
+    let module = module(source);
+    let functions = functions(&module);
+    let Some(one) = spliced(&module, func) else {
+        return 0;
+    };
+    let is_made_there = |(_, row): &&(u32, Placed)| {
+        let of = match row.within {
+            0 => func,
+            n => one.calls[n as usize - 1].placed.func,
+        };
+        let d = decode(&functions[of as usize].instrs, row.pc);
+        d.expect("an instruction").op == Op::CLOSURE
+    };
+    one.late.iter().filter(is_made_there).count()
+}
+
+/// A function that is made for such a call alone isn't made. What it captured it finds in the
+/// registers of the function around, and what it changes there that one sees.
+#[test]
+fn a_function_that_is_made_for_a_walk_isnt_made() {
+    let calls = [
+        // It reads a variable and an argument, and writes to one.
+        ("pull sums(xs, by) {\n  roll t = 0\n  stick from = 5\n  fold(xs, pack(a, x) { t += x * by + from\n    snuff a })\n  snuff t\n}\nexhale sums([1, 2, 3], 10), sums([], 1)\n", 1),
+        // Handed on, and two at once.
+        ("pull sums(o, by) {\n  roll n = 0\n  stick t = of(o, pack(t, x) { n += 1\n    snuff t + x * by })\n  snuff [t, n]\n}\nexhale sums({items: [1, 2, 3]}, 10)\n", 1),
+        ("pull two(xs, k) {\n  roll n = 0\n  stick t = both(xs, pack(x) { n += x\n    snuff x + k }, pack(x) => x * k)\n  snuff [t, n]\n}\nexhale two([1, 2, 3], 10)\n", 2),
+        // An error in it, which the function around catches and finds its variables as they are.
+        ("pull until(xs) {\n  roll n = 0\n  try { fold(xs, pack(t, x) { n += 1\n    snuff 6 / x }) } ashtray e { snuff [n, e.message] }\n  snuff n\n}\nexhale until([1, 0, 2]), until([1, 2])\n", 1),
+    ];
+    for (source, many) in calls {
+        let source = format!("{ITS_OWN}{source}");
+        assert!(same_in_place(&source) > many, "{source}");
+        let module = module(&source);
+        let functions = functions(&module);
+        let is_it = |f: &&BcFunction| ["sums", "two", "until"].contains(&f.name.as_str());
+        let func = functions.iter().position(is_it);
+        let func = func.expect("one of these") as u32;
+        assert_eq!(unmade(&source, func), many, "{source}");
+        let one = spliced(&module, func).expect("calls in place");
+        // Each has rows behind those of all calls: its `closure`, and the `mov`s that hand it on, or
+        // that have it called.
+        let rows = one.rows();
+        assert_eq!(
+            rows.len(),
+            one.calls.len() + one.late.len() + one.alone.len()
+        );
+        for ((call, late), row) in one.late.iter().zip(&rows[one.calls.len()..]) {
+            let within = Placed::LATE | call;
+            assert_eq!(*row, Placed { within, ..*late });
+        }
+        let mut made = 0;
+        for (call, late) in &one.late {
+            let its = one.calls[*call as usize - 1].placed;
+            assert_eq!(late.within, its.within, "{source}");
+            let caller = match late.within {
+                0 => func,
+                n => one.calls[n as usize - 1].placed.func,
+            };
+            let d = decode(&functions[caller as usize].instrs, late.pc).expect("decodes");
+            match d.op {
+                Op::CLOSURE => {
+                    let child = &functions[caller as usize].children[d.b_u as usize];
+                    assert_eq!(child.name, functions[late.func as usize].name);
+                    made += 1;
+                }
+                op => assert_eq!(op, Op::MOV, "{source}"),
+            }
+        }
+        assert_eq!(made, many, "{source}");
+        // Nobody makes one, and whoever goes on in front of the call goes on where it's made.
+        let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+        assert!(
+            !code.iter().flatten().any(|d| d.op == Op::CLOSURE),
+            "{source}"
+        );
+    }
+}
+
+/// How many variables of the function `name` of `source` have a cell in the bytecode and none with its
+/// calls in place, and how many still have one there. With `of_lists` nothing but a list has a `map`.
+fn cells(source: &str, name: &str, of_lists: bool) -> (usize, usize) {
+    let module = module(source);
+    let functions = functions(&module);
+    let func = functions.iter().position(|f| f.name == name);
+    let func = func.expect("it's there") as u32;
+    let bares = Bares::of(&functions, std::iter::empty()).whose_walks(|_| of_lists);
+    let f = functions[func as usize];
+    let (_, own) = decode_table(&f.instrs).expect("it decodes");
+    let calls = own.iter().flatten();
+    let calls = calls.filter(|d| matches!(d.op, Op::CALLF | Op::CALLM));
+    let calls = calls.map(|d| d.pc).collect();
+    let one = splice(&bares, func, &calls, &BTreeSet::new()).expect("calls in place");
+    // A row names the `cellnew` of each.
+    let rows = one.rows();
+    for (r, pc) in &one.alone {
+        let d = decode(&f.instrs, *pc).expect("an instruction");
+        assert_eq!((d.op, d.a), (Op::CELLNEW, *r), "{source}");
+        let (within, pc) = (Placed::LATE, *pc);
+        assert!(rows.contains(&Placed { within, pc, func }), "{source}");
+    }
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let left = code.iter().flatten().filter(|d| d.op == Op::CELLNEW);
+    let left: BTreeSet<u32> = left.map(|d| d.a).collect();
+    assert!(left.iter().all(|r| !one.alone.contains_key(r)), "{source}");
+    // Whoever makes a function over such a variable is the bytecode.
+    for d in code.iter().flatten().filter(|d| d.op == Op::CLOSURE) {
+        let its = one.f.children[d.b_u as usize].upvalues.iter();
+        let mut its = its.map(|up| u32::from(up.index));
+        let is_shared = its.any(|r| one.alone.contains_key(&r));
+        assert_eq!(one.shares_one(d.pc), is_shared, "{source}");
+    }
+    (one.alone.len(), left.len())
+}
+
+/// In the bytecode a variable has a cell if a function that captures it may see it change. It needs
+/// none where each such function is in place and nobody makes a value of it.
+#[test]
+fn a_variable_that_nobody_shares_has_no_cell() {
+    const EACH: &str = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\n";
+    let each = [
+        ("roll t = 0\n  each(xs, pack(x) { t += x })\n  snuff t", (1, 0)),
+        // Two variables, and two functions that share one of them.
+        ("roll t = 0\n  roll n = 0\n  each(xs, pack(x) { t += x })\n  each(xs, pack(x) { n += t })\n  snuff [t, n]", (2, 0)),
+        // An argument, and a variable that each turn has anew.
+        ("roll all = []\n  for i in 0..3 {\n    roll t = i\n    each(xs, pack(x) { t += x })\n    all.push(t)\n  }\n  snuff all", (1, 0)),
+        ("each([1], pack(x) { xs = [xs, x] })\n  snuff xs", (1, 0)),
+        // Somebody else has it too, which is made.
+        ("roll t = 0\n  stick f = pack() => t\n  each(xs, pack(x) { t += x })\n  snuff [t, f()]", (0, 1)),
+        ("roll t = 0\n  roll n = 0\n  stick f = pack() => n\n  each(xs, pack(x) {\n    t += x\n    n += 1\n  })\n  snuff [t, f()]", (1, 1)),
+        // The function around catches an error, and finds what was there by then.
+        ("roll t = 0\n  try {\n    each(xs, pack(x) {\n      t += 1\n      if x > 1 { cough \"no\" }\n    })\n  } ashtray e { t = [t, e.message] }\n  snuff t", (1, 0)),
+    ];
+    for (body, is) in each {
+        let source =
+            format!("{EACH}pull sums(xs) {{\n  {body}\n}}\nexhale sums([1, 2, 3]), sums([])\n");
+        assert!(same_in_place(&source) > 1, "{source}");
+        assert_eq!(cells(&source, "sums", false), is, "{source}");
+    }
+    // A builtin's walk has the call itself behind it, and with that the function. Where nothing but a
+    // list has such a method that's an error, and the bytecode's.
+    let source = "pull sums(xs) {\n  roll n = 0\n  stick ys = xs.map(pack(x) {\n    n += x\n    snuff n\n  })\n  snuff [n, ys]\n}\nexhale sums([1, 2, 3])\n";
+    assert_eq!(cells(source, "sums", false), (0, 1));
+    assert_eq!(cells(source, "sums", true), (1, 0));
+}
+
+/// Where somebody may want the value it's made: a walk that does something else with it as well,
+/// one that isn't in place, and a function that has a name.
+#[test]
+fn a_function_that_somebody_may_want_is_made() {
+    let calls = [
+        "pull back(xs, f) {\n  for x in xs { f(x) }\n  snuff f\n}\nexhale back([1], pack(x) => x)(5)\n",
+        "pull same(xs, f) {\n  roll n = 0\n  for x in xs { if f(x) == 1 and f == f { n += 1 } }\n  snuff n\n}\nexhale same([1, 2], pack(x) => x)\n",
+        "pull keeps(xs, f) {\n  roll of = null\n  for x in xs { f(x)\n    of = {f: f} }\n  snuff of.f(7)\n}\nexhale keeps([1, 2], pack(x) => x)\n",
+        "pull caught(xs, f) {\n  roll all = []\n  for x in xs { f(x)\n    all.push(pack() => f(x)) }\n  snuff all[0]()\n}\nexhale caught([1, 2], pack(x) => x)\n",
+        "stick f = pack(t, x) => t + x\nexhale fold([1, 2], f)\n",
+    ];
+    for call in calls {
+        let source = format!("{ITS_OWN}{call}");
+        same_in_place(&source);
+        assert_eq!(unmade(&source, 0), 0, "{call}");
+    }
+    // Of two that one call is handed the one is made that somebody wants. The other one isn't, but
+    // where it stands in front: whoever goes on with the bytecode in between would begin at it again,
+    // and so would the interpreter, where it's the one to make the second.
+    let walks = "pull odd(xs, f, g) {\n  roll t = 0\n  for x in xs { t += f(g(x)) }\n  snuff [t, g]\n}\npull even(xs, f, g) {\n  roll t = 0\n  for x in xs { t += f(g(x)) }\n  snuff [t, f]\n}\n";
+    for (walk, isnt) in [("odd", 0), ("even", 1)] {
+        let source = format!("{walks}pull sums(xs, k) {{\n  stick both = {walk}(xs, pack(x) => x + k, pack(x) => x * k)\n  snuff [both[0], both[1](7)]\n}}\nexhale sums([1, 2, 3], 10), sums([], 2)\n");
+        assert!(same_in_place(&source) >= 3, "{source}");
+        let module = module(&source);
+        let functions = functions(&module);
+        let func = functions.iter().position(|f| f.name == "sums");
+        let func = func.expect("there") as u32;
+        assert_eq!(unmade(&source, func), isnt, "{source}");
+        let one = spliced(&module, func).expect("calls in place");
+        let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+        let made = code.iter().flatten().filter(|d| d.op == Op::CLOSURE);
+        assert_eq!(made.count(), 2 - isnt, "{source}");
+    }
+    // One that can't go in place: a function in it captures what it has captured itself.
+    let source = format!("{ITS_OWN}pull sums(xs, k) {{\n  snuff twice(pack(x) {{ snuff fold(xs, pack(t, y) => t + y * k) + x }}, 4)\n}}\nexhale sums([1, 2], 3)\n");
+    assert!(same_in_place(&source) > 0, "`twice` is");
+    let whole = module(&source);
+    let func = functions(&whole).iter().position(|f| f.name == "sums");
+    assert_eq!(unmade(&source, func.expect("there") as u32), 0);
+    // One that is too long to go in place is called, and then it's made for that.
+    let long = "    n += x * x\n".repeat(40);
+    let source = format!("{ITS_OWN}pull sums(xs) {{\n  roll n = 0\n  fold(xs, pack(t, x) {{\n{long}    snuff t\n  }})\n  snuff n\n}}\nexhale sums([1, 2])\n");
+    same_in_place(&source);
+    let module = module(&source);
+    let func = functions(&module).iter().position(|f| f.name == "sums");
+    assert_eq!(unmade(&source, func.expect("there") as u32), 0);
+}
+
+/// From behind the `closure` of a function that nobody makes here up to the call the bytecode has made
+/// it, and the variables that it shares are in its cells. The VM that would come in there does so in
+/// front of the `closure`.
+#[test]
+fn nobody_comes_in_where_the_bytecode_has_made_a_function() {
+    // The instructions of `sums` where nobody comes in, in their order.
+    let shut = |source: &str, of_lists: bool| {
+        let module = module(source);
+        let functions = functions(&module);
+        let func = functions.iter().position(|f| f.name == "sums");
+        let func = func.expect("it's there") as u32;
+        let bares = Bares::of(&functions, std::iter::empty()).whose_walks(|_| of_lists);
+        let (_, code) = decode_table(&functions[func as usize].instrs).expect("it decodes");
+        let calls = code.iter().flatten();
+        let calls = calls.filter(|d| matches!(d.op, Op::CALLF | Op::CALLM));
+        let calls = calls.map(|d| d.pc).collect();
+        let one = splice(&bares, func, &calls, &BTreeSet::new()).expect("calls in place");
+        let all = code.iter().flatten();
+        let all = all.filter(|d| one.way_in(d.pc) != d.pc).map(|d| {
+            let begins = one.way_in(d.pc);
+            let first = code[begins as usize].expect("an instruction");
+            assert!(first.op == Op::CLOSURE && begins < d.pc, "{source}");
+            d.op
+        });
+        all.collect::<Vec<Op>>()
+    };
+    let beside = "pull beside(f, xs, g) {\n  for x in xs {\n    f(x)\n    g(x)\n  }\n}\n";
+    for (body, is) in [
+        (
+            "roll t = 0\n  fold(xs, pack(s, x) {\n    t += x\n    snuff s\n  })\n  snuff t",
+            vec![Op::MOV, Op::CALLF],
+        ),
+        (
+            "roll t = fold(xs, pack(s, x) => s + x)\n  t += 1\n  snuff t",
+            vec![Op::MOV, Op::CALLF],
+        ),
+        // Two of them: the first is where it begins.
+        (
+            "roll t = 0\n  beside(pack(x) { t += x }, xs, pack(x) { t += 1 })\n  snuff t",
+            vec![Op::CLOSURE, Op::MOV, Op::CALLF],
+        ),
+        // One that is made, and shares nothing.
+        ("stick f = pack(s, x) => s + x\n  snuff fold(xs, f)", vec![]),
+    ] {
+        let source =
+            format!("{ITS_OWN}{beside}pull sums(xs) {{\n  {body}\n}}\nexhale sums([1, 2])\n");
+        assert!(same_in_place(&source) > 1, "{source}");
+        assert_eq!(shut(&source, false), is, "{source}");
+    }
+    // A list's own walk, over a variable that has no cell for it.
+    let source = "pull sums(xs) {\n  roll n = 0\n  xs.map(pack(x) {\n    n += x\n    snuff n\n  })\n  snuff n\n}\nexhale sums([1, 2, 3])\n";
+    assert_eq!(shut(source, true), [Op::MOV, Op::CALLM]);
+    assert_eq!(shut(source, false), []);
+}
+
+/// Nobody asks which function it is that everybody knows, so nothing would read the register that it's
+/// lent from. The bytecode does, in front of each call of it.
+#[test]
+fn a_function_that_is_known_is_copied_for_each_call_of_it() {
+    let source =
+        "pull twice(g, xs) {\n  snuff g(xs) + g(xs)\n}\nexhale twice(pack(l) => l.len(), [1, 2])\n";
+    assert_eq!(same_in_place(source), 3);
+    assert_eq!(unmade(source, 0), 0, "the list is made in between");
+    let one = spliced(&module(source), 0).expect("calls in place");
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let mut made = code.iter().flatten().filter(|d| d.op == Op::CLOSURE);
+    let of = made.rfind(|_| true).expect("it's made").a;
+    let copied = code.iter().flatten();
+    let copied = copied.filter(|d| d.op == Op::MOV && d.b_u == of);
+    assert_eq!(copied.count(), 2);
+}
+
+/// Where it isn't known which function that is, or it's not the only one that is called, the walk
+/// stays a call.
+#[test]
+fn a_walk_whose_function_nobody_knows_stays_a_call() {
+    let calls = [
+        // One of two, and one that somebody else may have changed.
+        "roll f = pack(t, x) => t + x\nif args.len() > 5 { f = pack(t, x) => t * x }\nexhale fold([1, 2], f)\n",
+        "roll f = pack(t, x) => t + x\npull another() { f = pack(t, x) => t * x }\nanother()\nexhale fold([1, 2], f)\n",
+        // A builtin, and no function at all.
+        "exhale first([1, 2], int)\n",
+        "try { exhale first([1, 2], null) } ashtray e { exhale e.message }\n",
+        // Another number of arguments than it takes.
+        "try { exhale fold([1, 2], pack(x) => x) } ashtray e { exhale e.message }\n",
+        // The walk calls somebody else as well, or a method of a map.
+        "pull more(xs, f, o) {\n  for x in xs { f(x)\n    o.g(x) }\n}\nmore([1], pack(x) => x, {g: pack(x) => x})\n",
+        "pull unknown(xs, f, g) {\n  for x in xs { f(x)\n    g(x) }\n}\nroll g = pack(x) => x\nif args.len() > 5 { g = pack(x) => 1 }\nunknown([1], pack(x) => x, g)\n",
+        // It has another function by then.
+        "pull or_another(xs, f) {\n  if xs.len() > 1 { f = pack(x) => 7 }\n  roll t = 0\n  for x in xs { t += f(x) }\n  snuff t\n}\nexhale or_another([1, 2], pack(x) => x)\n",
+    ];
+    for call in calls {
+        let source = format!("{ITS_OWN}{call}");
+        assert_eq!(same_in_place(&source), 0, "{call}");
+    }
+    // One without a loop goes in place all the same, and calls a function there that takes another
+    // number of arguments.
+    let source = format!("{ITS_OWN}try {{ exhale twice(pack(x, y) => [x, y], 5) }} ashtray e {{ exhale e.message }}\n");
+    assert_eq!(same_in_place(&source), 1);
+    // One with a loop that calls others would stay a call in there: so does the walk.
+    let source = format!("{ITS_OWN}exhale fold([1, 2], pack(t, x) {{\n  for y in [1, 2] {{ t += twice(pack(z) => z + y, x) }}\n  snuff t\n}})\n");
+    same_in_place(&source);
+    assert!(spliced(&module(&source), 0).is_none());
+}
+
+/// The function of a variable is known where every way to the call gives it that one, and there are
+/// ways that stand nowhere in the code: an error leads into a catch from the middle of its `try`, and
+/// a `finally` that is one block for all goes on behind whoever came into it.
+#[test]
+fn a_variables_function_is_known_if_every_way_gives_it_that_one() {
+    let ways = [
+        ("n += 1", true),
+        ("f = g", true),
+        ("f = g\nf = pack(t, x) => x", true),
+        ("if n > 1 { f = g }", false),
+        ("for i in 0..2 { f = g }", false),
+        // The error comes in front of the new one, or behind it.
+        ("try {\n  raised(n)\n  f = g\n} ashtray e { }", false),
+        ("try {\n  f = g\n  raised(n)\n} ashtray e { }", false),
+        ("f = g\ntry { raised(n) } ashtray e { }", true),
+        ("try { raised(n) } ashtray e { n = 5 }", true),
+        ("try { raised(n) } ashtray e { f = g }", false),
+        ("try { raised(n) } ashtray e { }\nf = g", true),
+        // These are written out, once for the error and once for whoever comes with none.
+        (
+            "try {\n  try {\n    raised(n)\n    f = g\n  } finally { n = 5 }\n} ashtray e { }",
+            false,
+        ),
+        (
+            "try {\n  try { raised(n) } finally { f = g }\n} ashtray e { }",
+            false,
+        ),
+        (
+            "try {\n  try { raised(n) } finally { n = 5 }\n} ashtray e { }",
+            true,
+        ),
+        // A function is written in this one, so it's one block. The `break` leads through it, and
+        // every way that stands in the code gives the variable `g`.
+        (
+            "f = g\nwhile true {\n  try { if n >= 0 { break } } finally {\n    f = h\n    [1].map(pack(x) => x)\n  }\n  cough \"never\"\n}",
+            false,
+        ),
+    ];
+    for (way, is_known) in ways {
+        for n in [0, 2] {
+            let before = "pull raised(n) {\n  if n > 1 { cough \"no\" }\n  snuff n\n}\nstick g = pack(t, x) => t * x\nstick h = pack(t, x) => [t, x]\nroll f = pack(t, x) => t + x\n";
+            let source =
+                format!("{ITS_OWN}{before}roll n = {n}\n{way}\nexhale fold([3, 4], f), n\n");
+            let module = module(&source);
+            let functions = functions(&module);
+            let bares = Bares::of(&functions, std::iter::empty());
+            let known = bares.given.range((0, 0)..(1, 0)).count();
+            assert_eq!(known == 1, is_known, "{way}");
+            // Whoever is called there, it's the one that the bytecode calls.
+            same_in_place(&source);
+        }
+    }
+    // The catch has its error in a register that a function was in before.
+    let source = format!("{ITS_OWN}pull work(n) {{\n  stick g = pack(t, x) => t * x\n  fold([1], g)\n  try {{\n    if n > 1 {{ cough \"no\" }}\n  }} ashtray e {{\n    try {{ fold([1], e) }} ashtray why {{ exhale why.message }}\n  }}\n}}\nwork(0)\nwork(2)\n");
+    let module = module(&source);
+    let functions = functions(&module);
+    let work = functions.iter().position(|f| f.name == "work");
+    let f = functions[work.expect("it's there")];
+    let (_, code) = decode_table(&f.instrs).expect("it decodes");
+    let made = code.iter().flatten().find(|d| d.op == Op::CLOSURE);
+    let caught = f
+        .handlers
+        .iter()
+        .any(|h| Some(h.catch_reg) == made.map(|d| d.a));
+    assert!(caught, "the register is the same one");
+    let bares = Bares::of(&functions, std::iter::empty());
+    assert_eq!(bares.given.len(), 1);
+    same_in_place(&source);
 }
 
 #[test]

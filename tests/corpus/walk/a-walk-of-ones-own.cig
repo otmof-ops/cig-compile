@@ -1,0 +1,229 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# Walks that a script writes itself, with the functions that they are handed: `each(xs, pack(x) { .. })`.
+# Such a function has a loop and calls somebody, and goes in place with whom it calls.
+
+pull each(xs, f) {
+  for x in xs { f(x) }
+}
+pull fold(xs, from, f) {
+  roll t = from
+  for x in xs { t = f(t, x) }
+  snuff t
+}
+pull first(xs, f) {
+  for x in xs {
+    if f(x) { snuff x }
+  }
+  snuff null
+}
+pull at_each(xs, f) {
+  for i in 0..xs.len() { xs[i] = f(xs[i], i) }
+  snuff xs
+}
+# Handed on, once and once more.
+pull each_of(o, f) {
+  each(o.items, f)
+}
+pull each_of_all(os, f) {
+  for o in os { each_of(o, f) }
+}
+# Two loops, and two functions.
+pull pairs(xs, ys, f) {
+  for x in xs {
+    for y in ys { f(x, y) }
+  }
+}
+pull both(xs, f, g) {
+  for x in xs { f(g(x)) }
+}
+# No loop.
+pull twice(f, x) { snuff f(f(x)) }
+# These do something else with it as well.
+pull gives_it_back(xs, f) {
+  for x in xs { f(x) }
+  snuff f
+}
+pull or_another(xs, f) {
+  if xs.len() > 3 { f = pack(x) => x - 1 }
+  roll t = 0
+  for x in xs { t += f(x) }
+  snuff t
+}
+
+pull of_numbers(xs, n) {
+  roll sum = 0
+  roll most = 0
+  for i in 0..n {
+    each(xs, pack(x) { sum += x * i })
+    each(xs, pack(x) {
+      if x > most { most = x }
+      sum -= x
+    })
+  }
+  snuff [sum, most]
+}
+exhale of_numbers([1, 2, 3, 4], 50)
+exhale of_numbers([], 50)
+exhale of_numbers([0.5, 2.5], 50)
+
+pull with_what_it_captured(xs, n) {
+  stick by = 3
+  roll out = []
+  for i in 0..n {
+    out = []
+    each(xs, pack(x) { out.push(x * by + i) })
+  }
+  snuff out
+}
+exhale with_what_it_captured([1, 2, 3], 40)
+
+pull folds(xs, n) {
+  roll all = []
+  for i in 0..n {
+    all = [fold(xs, 0, pack(t, x) => t + x), fold(xs, 1, pack(t, x) => t * x), fold(xs, "", pack(t, x) => "${t}${x}")]
+  }
+  snuff all
+}
+exhale folds([1, 2, 3, 4], 40)
+
+pull finds(xs, n) {
+  roll last = null
+  for i in 0..n { last = first(xs, pack(x) => x > i % 5) }
+  snuff last
+}
+exhale finds([1, 2, 3, 4], 43), finds([1, 2, 3, 4], 45)
+
+pull in_its_place(n) {
+  roll xs = [1, 2, 3]
+  for i in 0..n { at_each(xs, pack(x, at) => (x + at) % 1000) }
+  snuff xs
+}
+exhale in_its_place(700)
+
+pull handed_on(n) {
+  stick os = [{items: [1, 2]}, {items: []}, {items: [3, 4, 5]}]
+  roll sum = 0
+  for i in 0..n { each_of_all(os, pack(x) { sum += x }) }
+  roll half = 0
+  for i in 0..n { each_of(os[2], pack(x) { half += x / 2 }) }
+  snuff [sum, half]
+}
+exhale handed_on(40)
+
+pull two_loops(n) {
+  roll sum = 0
+  roll said = ""
+  for i in 0..n {
+    pairs([1, 2, 3], [10, 20], pack(x, y) { sum += x * y })
+    both([1, 2, 3], pack(x) { sum += x }, pack(x) => x * 2)
+    said = ""
+    pairs(["a", "b"], ["x", "y"], pack(x, y) { said += x + y })
+  }
+  snuff [sum, said]
+}
+exhale two_loops(40)
+
+pull no_loop(n) {
+  roll t = 1
+  for i in 0..n { t = twice(pack(x) => (x * 3 + 1) % 10007, t) }
+  snuff t
+}
+exhale no_loop(60)
+
+# The function does something to the list that is walked: a walk is over the list as it was.
+pull changes(n) {
+  roll seen = 0
+  roll xs = []
+  for i in 0..n {
+    xs = [1, 2, 3]
+    each(xs, pack(x) {
+      seen += x
+      if x < 3 { xs.push(x + 10) }
+    })
+  }
+  snuff [seen, xs]
+}
+exhale changes(40)
+
+# A walk inside the function that a walk is handed, and inside that one another.
+pull inside(n) {
+  roll sum = 0
+  for i in 0..n {
+    each([[1, 2], [3]], pack(xs) {
+      each(xs, pack(x) { sum += fold([x, x], 0, pack(t, y) => t + y) })
+    })
+  }
+  snuff sum
+}
+exhale inside(40)
+
+# Errors: from the function, from the walk, and from a wrong number of arguments. Each says where it is.
+pull errors(n) {
+  roll said = []
+  roll seen = 0
+  for i in 0..n {
+    said = []
+    try { each([1, 2, "x", 4], pack(x) { seen = seen + x * 2 }) } ashtray e { said.push([e.message, e.line]) }
+    try { each(null, pack(x) { seen += 1 }) } ashtray e { said.push([e.message, e.line]) }
+    try { each([1, 2], pack(x, y) { seen += 1 }) } ashtray e { said.push([e.message, e.line]) }
+    try { each([1, 2], null) } ashtray e { said.push([e.message, e.line]) }
+    try { each_of({items: [1, 0, 2]}, pack(x) { seen += 6 / x }) } ashtray e { said.push([e.message, e.line]) }
+    try { fold([3, 0], 1, pack(t, x) { cough "at ${x} of ${t}" }) } ashtray e { said.push([e.message, e.line]) }
+  }
+  each(said, pack(one) { exhale one })
+  snuff seen
+}
+exhale errors(40)
+
+# The function catches what it raises itself, in each turn of the walk.
+pull caught(n) {
+  roll t = 0
+  for i in 0..n {
+    each([1, 0, 2, 0], pack(x) {
+      try { t += 12 / x } ashtray e { t -= 1 }
+    })
+  }
+  snuff t
+}
+exhale caught(40)
+
+# Whoever does more with it than to call it, and one that has another by then.
+pull others(n) {
+  roll t = 0
+  for i in 0..n {
+    stick f = gives_it_back([1, 2], pack(x) { t += x })
+    f(100)
+    t += or_another([1, 2, 3], pack(x) => x * 2) + or_another([1, 2, 3, 4], pack(x) => x * 2)
+  }
+  snuff t
+}
+exhale others(40)
+
+# A function that has a name, and a variable that has another one from the middle of the loop on.
+pull by_names(n) {
+  roll t = 0
+  pull adds(x) { t += x }
+  roll f = pack(x) { t += x * 10 }
+  for i in 0..n {
+    each([1, 2], adds)
+    each([1, 2], f)
+    if i == n / 2 { f = pack(x) { t -= x } }
+  }
+  snuff t
+}
+exhale by_names(40)
+
+# It holds what it captured for as long as somebody has it, and no longer.
+pull keeps(n) {
+  roll kept = []
+  for i in 0..n {
+    stick big = [i, i + 1]
+    each([1, 2], pack(x) {
+      if x == 2 and i % 10 == 0 { kept.push(pack() => big[0] + x) }
+    })
+  }
+  snuff kept.map(pack(f) => f())
+}
+exhale keeps(40)
