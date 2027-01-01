@@ -113,6 +113,7 @@ fn bodies_after(
 ) -> Bodies {
     let maps = Seen::Method {
         receiver: TagSet::MAP,
+        lists: Lists::NONE,
     };
     let mut record = profile_of(0, vec![(pc, maps)]);
     record.functions[0].lost = lost;

@@ -129,16 +129,30 @@ fn what_a_guess_left_with_leaves_nowhere_else() {
     }
 }
 
-/// `fn(xs, i) { return xs[i] }`: runs read items by their place from the beginning.
+/// `fn(xs, i) { x = xs[i]; x == x; return x }`: runs read texts by their place from the beginning. (If
+/// they were numbers the list might lie another way, and a body never leaves for that.)
 #[test]
 fn a_place_that_counts_from_the_end_leaves_a_lean_body_and_no_other() {
-    let m = read_at();
+    let m = module(function(
+        4,
+        2,
+        vec![
+            Instr::abc(Op::GETINDEX, 2, 0, 1),
+            Instr::abc(Op::EQ, 3, 2, 2),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    ));
     let met = (TagSet::LIST, TagSet::INT);
-    let xs = || list_of(ints(&[7, 8, 9]));
-    let one = || profile_of(0, vec![(0, operands(met.0, met.1))]);
+    let xs = || list_of(["a", "b", "c"].map(Value::str).to_vec());
+    let texts = || operands(TagSet::STR, TagSet::STR);
+    let one = || profile_of(0, vec![(0, operands(met.0, met.1)), (1, texts())]);
     for mode in MODES {
         let (stop, _, frame) = ran(&m, &one(), mode, &[xs(), Value::Int(1)]);
-        assert_eq!((stop, &*frame[2].repr()), (Stop::At(2), "8"), "{mode:?}");
+        assert_eq!(
+            (stop, &*frame[2].repr()),
+            (Stop::At(2), "\"b\""),
+            "{mode:?}"
+        );
         let list = xs();
         let (stop, on_a_guess, frame) = ran(&m, &one(), mode, &[list.clone(), Value::Int(-1)]);
         assert_eq!((stop, on_a_guess), (Stop::At(0), true), "{mode:?}");
@@ -158,7 +172,7 @@ fn a_place_that_counts_from_the_end_leaves_a_lean_body_and_no_other() {
             let said = format!("{mode:?}: {seen:?}");
             let (stop, on_a_guess, frame) = ran(&m, &seen, mode, &[xs(), Value::Int(-1)]);
             assert_eq!((stop, on_a_guess), (Stop::At(2), false), "{said}");
-            assert_eq!(frame[2].repr(), "9", "{said}");
+            assert_eq!(frame[2].repr(), "\"c\"", "{said}");
             // No such item is an error, and no guess of anybody's.
             let (stop, on_a_guess, _) = ran(&m, &seen, mode, &[xs(), Value::Int(3)]);
             assert_eq!((stop, on_a_guess), (Stop::At(0), false), "{said}");
@@ -166,32 +180,30 @@ fn a_place_that_counts_from_the_end_leaves_a_lean_body_and_no_other() {
     }
 }
 
-/// `fn(xs, i, ys, j) { t = xs[i]; return ys[j] }`. A guess left at the first item once, so a place
+/// `fn(xs, i, ys, j) { t = xs[i]; y = ys[j]; t == t; y == y; return y }`, on lists of texts as
+/// in front of this. A guess left at the first item once, so a place
 /// that counts from the end goes on aside there. What is made for whatever comes has no guess in
 /// it, though runs met one kind of place at the second item.
 #[test]
 fn what_went_aside_leaves_no_more() {
     let m = module(function(
-        6,
+        7,
         4,
         vec![
             Instr::abc(Op::GETINDEX, 4, 0, 1),
-            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::EQ, 6, 4, 4),
             Instr::abc(Op::GETINDEX, 5, 2, 3),
-            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::EQ, 6, 5, 5),
             Instr::abc(Op::RET, 5, 0, 0),
         ],
     ));
     let items = || operands(TagSet::LIST, TagSet::INT);
-    let seen = marked(
-        profile_of(0, vec![(0, items()), (2, items())]),
-        &[0],
-        &[],
-        0,
-    );
-    let xs = || list_of(ints(&[7, 8, 9]));
+    let texts = || operands(TagSet::STR, TagSet::STR);
+    let all = vec![(0, items()), (1, texts()), (2, items()), (3, texts())];
+    let seen = marked(profile_of(0, all), &[0], &[], 0);
+    let xs = || list_of(["a", "b", "c"].map(Value::str).to_vec());
     for mode in MODES {
-        for (i, stop, gives) in [(1, 2, "null"), (-1, 4, "9")] {
+        for (i, stop, gives) in [(1, 2, "null"), (-1, 4, "\"c\"")] {
             let args = [xs(), Value::Int(i), xs(), Value::Int(-1)];
             let (is, on_a_guess, frame) = ran(&m, &seen, mode, &args);
             let said = format!("{mode:?}: the first at {i}");

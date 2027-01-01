@@ -91,7 +91,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::profile::{Function, Profile, Seen, LOST_MOST};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::Function as BcFunction;
 use cigscript::cig_bytecode::opcode::Op;
@@ -111,6 +111,10 @@ pub(crate) struct Left {
     met: BTreeMap<(u32, u32), Met>,
     /// The functions whose machine code lost a way in.
     lost: BTreeSet<u32>,
+    /// How the lists lay that an instruction looked into, where one of them had memory.
+    lay: BTreeMap<(u32, u32), Lists>,
+    /// There were runs, and they met something.
+    is_of_runs: bool,
 }
 
 /// The sets of what the runs met on both sides of an operation. Of a method there's the receiver
@@ -119,12 +123,13 @@ pub(crate) type Met = (TagSet, TagSet);
 
 impl Left {
     pub(crate) fn of(profile: Option<&Profile>) -> Left {
-        let mut all = Left::default();
+        let has_any = |of: &Function| !of.sites.is_empty();
+        let mut all = Left {
+            is_of_runs: profile.is_some_and(|profile| profile.functions.iter().any(has_any)),
+            ..Left::default()
+        };
         for of in profile.into_iter().flat_map(|profile| &profile.functions) {
             let has_lost = Marks::of(of).has_lost();
-            if of.left.is_empty() && !has_lost {
-                continue;
-            }
             all.lost.extend(has_lost.then_some(of.index));
             let at = of.left.iter().map(|left| (of.index, left.pc));
             all.at.extend(at);
@@ -133,8 +138,46 @@ impl Left {
                 Some(((of.index, site.pc), met))
             });
             all.met.extend(met);
+            let lay = of.sites.iter().filter_map(|site| {
+                let (Seen::Operands { lists, .. } | Seen::Method { lists, .. }) = &site.seen else {
+                    return None;
+                };
+                (!lists.is_empty()).then_some(((of.index, site.pc), *lists))
+            });
+            all.lay.extend(lay);
         }
         all
+    }
+
+    /// How the lists lay that the instruction at `pc` of `func` looked into. `None` where no run came
+    /// by, or with no list that had anything yet.
+    pub(crate) fn lay(&self, func: u32, pc: u32) -> Option<Lists> {
+        self.lay.get(&(func, pc)).copied()
+    }
+
+    /// The profile that this was made of is of no run, if so.
+    pub(crate) fn nobody_ran(&mut self, is_so: bool) {
+        self.is_of_runs &= !is_so;
+    }
+
+    /// Whether this says what `profile` does.
+    pub(crate) fn is_of(&self, profile: Option<&Profile>) -> bool {
+        let its = Left::of(profile);
+        let says = |of: &Left| {
+            (
+                of.at.clone(),
+                of.met.clone(),
+                of.lay.clone(),
+                of.lost.clone(),
+            )
+        };
+        says(self) == says(&its)
+    }
+
+    /// Whether there were runs, so that a place of which no record says anything is one that none
+    /// of them came to.
+    pub(crate) fn is_of_runs(&self) -> bool {
+        self.is_of_runs
     }
 
     pub(crate) fn is_at(&self, func: u32, pc: u32) -> bool {
@@ -162,8 +205,8 @@ impl Left {
 /// What a record says of the kinds of what was there, if it says any.
 pub(crate) fn met_at(seen: &Seen) -> Option<Met> {
     match seen {
-        Seen::Operands { left, right } => Some((*left, *right)),
-        Seen::Method { receiver } => Some((*receiver, TagSet::NONE)),
+        Seen::Operands { left, right, .. } => Some((*left, *right)),
+        Seen::Method { receiver, .. } => Some((*receiver, TagSet::NONE)),
         _ => None,
     }
 }
@@ -482,7 +525,9 @@ pub(crate) fn narrowed(
     let in_a_region = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
     let barred = |pc: u32| doubted.contains(&pc) || in_a_region(pc);
     let sites = records.without(barred);
-    // No register is held on what such a site saw of it either.
+    // No register is held on what such a site saw of it either, nor for want of that.
+    let place = |web: &Web| (web.reg, web.defs.clone());
+    deny.but = Some(unmarked.iter().map(place).collect());
     let (webs, types) = held(&sites, &deny);
     Narrowed {
         sites,

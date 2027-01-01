@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A list chooses how its items lie when it gets its first memory. An empty one has none yet, and whoever
+# looked at it knows nothing of what it will be. Here the first item comes from the bytecode: the function
+# that puts it in is too long to lie in place, and an error was caught in front of the push. So a number
+# goes in as such, and whoever called that function has to see it.
+pull fill(xs, v) {
+  roll n = 0
+  if xs.len() > 900 { n = n * 3 - 0; n = n + xs.len() }
+  if xs.len() > 901 { n = n * 3 - 1; n = n + xs.len() }
+  if xs.len() > 902 { n = n * 3 - 2; n = n + xs.len() }
+  if xs.len() > 903 { n = n * 3 - 3; n = n + xs.len() }
+  if xs.len() > 904 { n = n * 3 - 4; n = n + xs.len() }
+  if xs.len() > 905 { n = n * 3 - 5; n = n + xs.len() }
+  if xs.len() > 906 { n = n * 3 - 6; n = n + xs.len() }
+  if xs.len() > 907 { n = n * 3 - 7; n = n + xs.len() }
+  if xs.len() > 908 { n = n * 3 - 8; n = n + xs.len() }
+  if xs.len() > 909 { n = n * 3 - 9; n = n + xs.len() }
+  if xs.len() > 910 { n = n * 3 - 10; n = n + xs.len() }
+  if xs.len() > 911 { n = n * 3 - 11; n = n + xs.len() }
+  if xs.len() > 912 { n = n * 3 - 12; n = n + xs.len() }
+  if xs.len() > 913 { n = n * 3 - 13; n = n + xs.len() }
+  if xs.len() > 914 { n = n * 3 - 14; n = n + xs.len() }
+  if xs.len() > 915 { n = n * 3 - 15; n = n + xs.len() }
+  try { cough "no" } ashtray e { xs.push(v) }
+  snuff n
+}
+
+# The list is out of a text, or somebody else's.
+pull lengths(xs, v) { roll n = 0; for i in 0..4 { n = n * 10 + xs.len(); fill(xs, v) }; snuff n }
+pull items(xs, v) { roll n = 0; for i in 0..4 { if i > 1 { if xs[0] == v { n += 1 } }; fill(xs, v) }; snuff n }
+pull goes_over(xs, v) { roll n = 0; for i in 0..4 { for x in xs { if x == v { n += 1 } }; fill(xs, v) }; snuff n }
+pull pops(xs, v) { roll n = 0; for i in 0..4 { if xs.pop() == v { n += 1 }; fill(xs, v) }; snuff [n, xs] }
+pull filters(xs, v) { roll n = 0; for i in 0..4 { n = n * 10 + xs.filter(pack(x) => x == v).len(); fill(xs, v) }; snuff n }
+pull maps(xs, v) { roll n = 0; for i in 0..4 { n = n * 10 + xs.map(pack(x) => x).len(); fill(xs, v) }; snuff n }
+pull pushes(xs, v) { roll n = 0; for i in 0..4 { n += xs.len(); fill(xs, v); xs.push(v) }; snuff [n, xs] }
+for f in [lengths, items, goes_over, pops, filters, maps, pushes] {
+  exhale f(json.parse("[]"), 1), f(json.parse("[]"), 2.5), f(json.parse("[]"), true), f(json.parse("[]"), "a"), f(json.parse("[1]"), 1), f(json.parse("[1, \"a\"]"), 2), f([], 1)
+}
+
+# A walk made it, and found nothing for it.
+pull mapped(xs, v) { stick ys = xs.map(pack(x) => x); roll n = 0; for i in 0..4 { n = n * 10 + ys.len(); fill(ys, v) }; snuff n }
+pull filtered(xs, v) { stick ys = xs.filter(pack(x) => x == "no"); roll n = 0; for i in 0..4 { n = n * 10 + ys.len(); fill(ys, v) }; snuff n }
+pull summed(xs, v) { stick ys = xs.filter(pack(x) => x == "no"); roll n = 0; for i in 0..4 { for y in ys { if y == v { n += 1 } }; fill(ys, v) }; snuff n }
+pull again(xs, v) { stick ys = xs.filter(pack(x) => x == "no"); fill(ys, v); stick zs = ys.map(pack(y) => y); snuff [ys.len(), zs, zs.len()] }
+pull read(xs, v) { stick ys = xs.map(pack(x) => x); fill(ys, v); roll n = 0; for i in 0..2 { if ys[0] == v { n += 1 } }; snuff [n, ys[0], ys] }
+for turn in 0..3 {
+  for f in [mapped, filtered, summed, again, read] {
+    exhale f(json.parse("[]"), 1), f(json.parse("[]"), 2.5), f(json.parse("[]"), true), f(json.parse("[]"), "a"), f([], 1)
+  }
+  exhale filtered([1, 2], 1), filtered(["no"], 1), summed([1, 2], 1), again([1, 2], 1)
+}
+
+# It's the function's own, or in a map.
+pull own_loop(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for x in xs { if x == v { s += 1 } }; snuff s }
+pull own_index(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for i in 0..xs.len() { if xs[i] == v { s += 1 } }; snuff s }
+pull own_map(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for i in 0..2 { s += xs.map(pack(x) => x == v).len() }; snuff s }
+pull own_filter(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for i in 0..2 { s += xs.filter(pack(x) => x == v).len() }; snuff s }
+pull own_read(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for i in 0..2 { if xs[0] == v { s += 1 }; if xs[-1] == v { s += 1 } }; snuff s }
+pull own_pop(v) { roll s = 0; stick xs = []; fill(xs, v); fill(xs, v); for i in 0..3 { if xs.pop() == v { s += 1 } }; snuff s }
+pull own_push(v) { stick xs = []; fill(xs, v); for i in 0..2 { xs.push(v) }; snuff xs }
+pull in_a_map(v) { roll s = 0; stick o = {l: []}; fill(o.l, v); fill(o.l, v); for x in o.l { if x == v { s += 1 } }; snuff s }
+for v in [1, 2.5, true, "a", null] {
+  exhale own_loop(v), own_index(v), own_map(v), own_filter(v), own_read(v), own_pop(v), own_push(v), in_a_map(v)
+}

@@ -1,0 +1,7 @@
+# A pair and a third number, as a list of three.
+roll s = 0
+for turn in 0..3000000 {
+  stick three = [turn % 3, 2] + [turn % 7]
+  s += three[2]
+}
+exhale s

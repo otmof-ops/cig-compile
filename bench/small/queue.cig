@@ -1,0 +1,13 @@
+# A list gets longer while it's read from its beginning.
+roll s = 0
+for turn in 0..5000000 {
+  stick todo = [turn % 5]
+  roll at = 0
+  while at < todo.len() {
+    stick n = todo[at]
+    at += 1
+    s += n
+    if n > 0 { todo.push(n - 1) }
+  }
+}
+exhale s

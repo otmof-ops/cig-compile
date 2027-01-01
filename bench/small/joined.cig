@@ -1,0 +1,4 @@
+# Three numbers in a text.
+roll s = 0
+for turn in 0..2000000 { s += [turn % 7, 3, turn % 5].join(",").len() }
+exhale s

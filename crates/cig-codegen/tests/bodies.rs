@@ -18,7 +18,7 @@
 use cig_codegen::{bodies, bodies_as, bodies_declining, bodies_from, Mode, Profile, Rule};
 use cig_codegen::{BackEnd, For};
 use cig_native::profile::{self, Seen};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
 use cigscript::cig_bytecode::module::{
@@ -716,6 +716,25 @@ fn what_nothing_calls_gets_no_body_and_what_is_called_seldom_only_its_loops() {
     assert_eq!(out.bodies[0].resumes, [0], "four calls of the same");
     // The loop has its way in, and what is in front of it is the bytecode's.
     assert!(!out.bodies[1].resumes.contains(&0), "{:?}", out.bodies[1]);
+}
+
+/// The VM runs what a function begins with up to its first native instruction. A variable that a walk's
+/// function shares has a cell in the bytecode, and that is made there. A body that has none begins where
+/// its function does.
+#[test]
+fn a_body_begins_where_its_function_does_if_only_cells_stood_in_front() {
+    let begins = |more: &str| {
+        let src = format!("pull each(xs, f) {{\n  for x in xs {{ f(x) }}\n}}\npull sums(xs) {{\n  roll t = 0\n  roll n = 1\n{more}  each(xs, pack(x) {{\n    t += x\n    n = n * 2\n  }})\n  snuff [t, n]\n}}\nfor i in 0..100 {{ sums([i, 2, 3]) }}\n");
+        let ast = cigscript::syntax::parse(&src).expect("the script parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "t.cig").expect("the script lowers");
+        let m = cigscript::cig_bytecode::parse_module(&bytes).expect("the module reads");
+        let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+        let sums = out.bodies.iter().find(|body| body.func == 2);
+        sums.expect("one for `sums`").resumes[0]
+    };
+    assert_eq!(begins(""), 0);
+    // A function that is made shares one of the two, so that one has its cell.
+    assert!(begins("  stick g = pack() => t\n") > 0);
 }
 
 #[test]
@@ -1444,7 +1463,12 @@ fn profile_of(func: u32, sites: Vec<(u32, Seen)>) -> Profile {
 
 /// An operands record: one set a side.
 fn operands(left: TagSet, right: TagSet) -> Seen {
-    Seen::Operands { left, right }
+    // (Whoever makes a list for a test makes one of values: [`tests::list_of`].)
+    let lists = match left.has(cig_native::value::LIST) {
+        true => Lists::VALUES,
+        false => Lists::NONE,
+    };
+    Seen::Operands { left, right, lists }
 }
 
 /// A function of two arguments that is one instruction `R2 = R0 op R1`
@@ -1724,7 +1748,10 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
         (
             "a method's record",
             two_args(Op::ADD),
-            Seen::Method { receiver: int },
+            Seen::Method {
+                receiver: int,
+                lists: Lists::NONE,
+            },
             false,
         ),
     ];
@@ -2325,11 +2352,13 @@ mod runs {
     mod counted;
     mod entry_calls;
     mod finding;
+    mod flat;
     mod functions;
     mod gaining;
     mod growing;
     mod items;
     mod keyed;
+    mod largest;
     mod lean;
     mod left;
     mod lengths;
@@ -2383,6 +2412,8 @@ mod runs {
         run_cells: Vec<Option<(u32, bool, Value)>>,
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
+        /// Each `run` puts this behind the last item of the list in that register.
+        run_puts: Option<(u32, Value)>,
         run_calls: Vec<(u32, u32)>,
         /// The steps left and the flags in the context as each `run` found it.
         run_found: Vec<(i64, u32)>,
@@ -2575,6 +2606,23 @@ mod runs {
                 Value::Int(n) => Value::Int(n + 100),
                 v => panic!("{} is no int", v.repr()),
             };
+            // One that has its numbers as such has them so behind this, as behind any builtin.
+            if list.has_numbers() {
+                // It gets longer than there's room in its block, and short again. What lay in the
+                // block still does.
+                assert!(list.len() <= 8, "a few that lie in its block");
+                for _ in 0..64 {
+                    assert!(list.push_item(Value::Int(0)).is_ok(), "one more");
+                }
+                for _ in 0..64 {
+                    assert!(list.pop_item().is_ok(), "the last one");
+                }
+                for at in 0..list.len() {
+                    let item = list.item(at).expect("an item");
+                    assert!(list.put_item(at, &more(&item)), "another number");
+                }
+                return;
+            }
             let others: Vec<Value> = list.borrow().iter().map(more).collect();
             let mut items = list.borrow_mut();
             let old = items.take();
@@ -2784,6 +2832,12 @@ mod runs {
                 self.run_calls,
                 self.within
             );
+            if let Some((reg, item)) = self.run_puts.clone() {
+                let Value::List(list) = self.regs()[reg as usize].clone() else {
+                    panic!("no list in R{reg}")
+                };
+                assert!(list.push_item(item).is_ok(), "nobody has it open");
+            }
             if !self.run_writes.is_empty() {
                 for (reg, value) in self.run_writes.remove(0) {
                     self.regs()[reg as usize] = value;
@@ -2863,7 +2917,8 @@ mod runs {
                 .extend(self.watched.iter().map(holders));
             self.move_list();
             if let Some(Value::List(list)) = &self.builtin_shortens {
-                list.borrow_mut().pop();
+                // (However it lies, and it lies so still.)
+                list.pop_item().expect("a list that nobody reads");
             }
             match self.builtin_returns.is_empty() {
                 true => Came::AnotherWay,
@@ -2910,8 +2965,10 @@ mod runs {
                 return false;
             };
             let items = items.clone();
-            // One that somebody has open is the interpreter's to answer for.
-            if items.try_borrow_mut().is_err() {
+            // One that somebody has open is the interpreter's to answer for. (To open one of numbers
+            // makes it one of values.)
+            let has_numbers = items.has_numbers();
+            if !has_numbers && items.try_borrow_mut().is_err() {
                 return false;
             }
             let from = (value & !(PUSH_SHARED | PUSH_CONSTANT)) as usize;
@@ -2920,7 +2977,13 @@ mod runs {
                 _ if value & PUSH_SHARED != 0 => self.regs()[from].clone(),
                 _ => std::mem::replace(&mut self.regs()[from], Value::Null),
             };
-            items.borrow_mut().push(v);
+            let left = match has_numbers {
+                true => items.push_item(v),
+                false => Err(v),
+            };
+            if let Err(v) = left {
+                items.borrow_mut().push(v);
+            }
             if dst != PUSH_NOWHERE {
                 self.regs()[dst as usize] = Value::List(items);
             }
@@ -3009,7 +3072,7 @@ mod runs {
             self.move_list();
             answer
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
+        fn step_in(&mut self, ctx: &mut Context, _pc: u32) -> bool {
             wreck_registers();
             self.within.push(ctx.within);
             ctx.within != 0
@@ -3128,10 +3191,63 @@ mod runs {
             let Value::List(list) = list else {
                 panic!("{} is no list", list.repr());
             };
-            let mut list = list.borrow_mut();
-            assert_eq!(list.len(), list.capacity(), "there was room");
-            list.reserve(1);
-            list.as_ptr() as usize as u64
+            list.makes_room()
+        }
+        fn item_of(list: &Value, index: i64) -> Option<(u8, u64)> {
+            wreck_registers();
+            ITEMS_OF.with_borrow_mut(|all| all.push(index));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let len = list.len() as i64;
+            let at = if index < 0 { index + len } else { index };
+            list.lends_item(usize::try_from(at).ok()?)
+        }
+        fn made_plain(list: &Value, more: u32) -> u64 {
+            wreck_registers();
+            MADE_PLAIN.with_borrow_mut(|all| all.push(more));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            list.made_plain(more as usize)
+        }
+        fn new_flat(kind: u16, room: u32) -> u64 {
+            wreck_registers();
+            ROOMS.with_borrow_mut(|all| all.push(room));
+            cigscript::value::List::given_up(cigscript::value::List::empty_of(kind, room as usize))
+        }
+        fn settles(list: &Value) {
+            wreck_registers();
+            SETTLED.set(SETTLED.get() + 1);
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            list.settles();
+        }
+        fn append(list: &Value, value: Value) {
+            wreck_registers();
+            APPENDED.with_borrow_mut(|all| all.push(value.repr()));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            if let Err(value) = list.push_item(value) {
+                list.borrow_mut().push(value);
+            }
+        }
+        fn put_over(list: &Value, index: i64, value: Value) -> Result<Value, Value> {
+            wreck_registers();
+            WRITTEN.with_borrow_mut(|all| all.push((index, value.repr())));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let at = usize::try_from(index).expect("a body asks for the place itself");
+            if list.put_item(at, &value) {
+                return Ok(value);
+            }
+            match list.borrow_mut().get_mut(at) {
+                Some(item) => Ok(std::mem::replace(item, value)),
+                None => Err(value),
+            }
         }
         fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
             wreck_registers();
@@ -3177,6 +3293,16 @@ mod runs {
         static MAP_ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// How often a list was given room for one item more.
         static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// How much room each list was to have that a body had made one of values, in order.
+        static MADE_PLAIN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often the runtime looked through a list of values for numbers of one kind.
+        static SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The items that a body asked the runtime for, in order.
+        static ITEMS_OF: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+        /// What a body had the runtime put behind the last item of a list, in order, and what it
+        /// had it put in an item's place.
+        static APPENDED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static WRITTEN: RefCell<Vec<(i64, String)>> = const { RefCell::new(Vec::new()) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The keys that bodies asked for, in order, and what for.
@@ -3373,6 +3499,34 @@ mod runs {
         let mut frame = at_the_loop(total, i);
         frame.extend([Value::Null, Value::Null, Value::Null]);
         frame
+    }
+
+    /// Where a body leaves for something that comes seldom, it says so as at a guess that failed, if
+    /// there's a next build: that one has code for it. A function with a call in place knows whether
+    /// there is one as any other does.
+    #[test]
+    fn what_comes_seldom_in_a_call_in_place_is_told_to_the_next_build() {
+        // `f(x, i) { if x { snuff 1 }; snuff 2 }`. The first turn finds `x` in R7.
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::TEST, 0, 1),
+            Instr::asbx(Op::LOADINT, 2, 2),
+        ];
+        let mut m = loop_that_calls(small(work, Vec::new()));
+        m.main.instrs[6] = Instr::abc(Op::MOV, 6, 7, 0);
+        let runs = profile_of(0, Vec::new());
+        for seen in [None, Some(&runs)] {
+            let (code, rows) = load_from(&m, Rule::Every, Mode::Walked, seen);
+            assert_eq!(rows[0].calls.len(), 1, "the call is in place");
+            let mut frame = at_the_call(0, 0);
+            // Its block doesn't say whether it has any keys.
+            frame[7] = Value::record(cigscript::shape::Entries::unshaped(0));
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert!(matches!(stop, Stop::At(_)) && ctx.within != 0, "{stop:?}");
+            let counts = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            assert_eq!(counts, seen.is_some());
+        }
     }
 
     #[test]
@@ -5721,8 +5875,15 @@ mod runs {
         assert!(host.again_calls.is_empty(), "no guess failed");
     }
 
+    /// A list that has these as values, whatever they are. One that lies as it likes is
+    /// [`Value::list`]'s.
     fn list_of(values: Vec<Value>) -> Value {
-        Value::list(values)
+        let list = Value::list(values);
+        if let Value::List(of) = &list {
+            // Who changes one himself finds values in it from then on.
+            drop(of.borrow_mut());
+        }
+        list
     }
 
     fn elements(v: &Value) -> Vec<String> {
@@ -12076,8 +12237,9 @@ fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
         // The second tag is one above the told one, so a reading that
         // took a set's lowest tag would still be told.
         let two = match &seen {
-            Seen::Operands { left, right } => operands(left.join(TagSet::CHAIN), *right),
-            Seen::Method { receiver } => Seen::Method {
+            Seen::Operands { left, right, .. } => operands(left.join(TagSet::CHAIN), *right),
+            Seen::Method { receiver, lists } => Seen::Method {
+                lists: *lists,
                 receiver: receiver.join(TagSet::CHAIN),
             },
             other => other.clone(),

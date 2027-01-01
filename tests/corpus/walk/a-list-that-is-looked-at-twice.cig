@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Each function here gets lists of every kind, and goes over them in front in a way that takes any. What
+# comes behind that sees some of them alone, which have whole numbers or floats. So runs say that of it.
+# But machine code has made the list one of values by then, since nobody could tell in front.
+pull seen(xs) { roll n = 0; for x in xs { if x != null { n += 1 } }; snuff n }
+
+pull goes_over(xs, c) {
+  roll n = 0
+  for x in xs { if x != null { n += 1 } }
+  if c { for x in xs { n += x } }
+  snuff n
+}
+pull maps(xs, c) {
+  roll n = 0
+  for x in xs { if x != null { n += 1 } }
+  if c { snuff [n, xs.map(pack(x) => x + 1), xs.map(pack(x) => x + xs[0])] }
+  snuff n
+}
+pull filters(xs, c) {
+  roll n = 0
+  for x in xs { if x != null { n += 1 } }
+  if c { snuff [n, xs.filter(pack(x) => x > 1), xs.filter(pack(x) => x > 1).len()] }
+  snuff n
+}
+pull at_its_ends(xs, c) {
+  roll n = 0
+  for i in 0..xs.len() { if xs[i] != null { n += 1 } }
+  if c {
+    n += xs.len() * 100
+    n += xs.pop() * 10
+    xs[0] = n
+    xs.push(xs[-1] + xs[0])
+  }
+  snuff [n, xs]
+}
+pull inside(xs, c) {
+  roll n = 0
+  for i in 0..2 {
+    for x in xs { if x != null { n += 1 } }
+    if c { for x in xs { n += x; for y in xs { if y == x { n += 1 } } } }
+  }
+  snuff n
+}
+pull by_others(xs, c) {
+  roll n = seen(xs)
+  if c { for x in xs { n += x + seen(xs) }; n += xs.filter(pack(x) => x >= seen(xs)).len() }
+  snuff n
+}
+
+stick numbers = ["[1, 2, 3, 4]", "[0.5, 1.5, 2.5]"]
+stick others = ["[\"a\", \"b\"]", "[true, false]", "[1, 2.5, null]", "[]"]
+roll all = []
+for turn in 0..1200 {
+  stick i = turn % 2
+  for f in [goes_over, maps, filters, at_its_ends, inside, by_others] {
+    f(json.parse(others[turn % 4]), false)
+    all = [all, f(json.parse(numbers[i]), true)]
+    if all.len() > 1 { all = [all[-1]] }
+    if turn % 300 < 2 { exhale all[-1] }
+  }
+}

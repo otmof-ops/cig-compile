@@ -61,6 +61,9 @@ pub(super) struct Folded {
     /// How many values that a block took are a variable's.
     #[allow(dead_code)] // asked by a test
     pub taken: usize,
+    /// How many floats go through a register for words.
+    #[allow(dead_code)] // asked by a test
+    pub words: usize,
     /// How many copies of a variable went.
     #[allow(dead_code)] // asked by a test
     pub copies: usize,
@@ -143,11 +146,13 @@ pub(super) fn folded_by_index(f: &Function) -> Folded {
 
 fn made(f: &Function, by_places: bool) -> Folded {
     let mut f = parted(f.clone());
+    let words = f.sends_words();
     let zero = match f.slots() {
         [] => None,
         _ => Some(f.begin_with(Op::Int(Type::I64, 0), Type::I64)),
     };
     let (mut folded, mut idle, turned) = known(f, zero);
+    folded.words = words;
     if by_places {
         by_index(&mut folded, &mut idle);
     }
@@ -203,6 +208,7 @@ fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
         f: this.f,
         ways: this.ways,
         early: 0,
+        words: 0,
         taken: 0,
         copies: 0,
         chosen: 0,
@@ -380,6 +386,22 @@ impl Folding {
         None
     }
 
+    /// What `v` is the same word as: where a word was taken for a float and `v` is that float's
+    /// bits again it's that word, and otherwise `v` itself.
+    ///
+    /// A variable is given that one. Who compares two numbers that lie in words takes them for
+    /// floats, and where one of them stays what it was it would go back from there, for nothing:
+    /// through both kinds of registers, and the next turn waits for it.
+    fn word_of(&self, v: Value) -> Value {
+        let bits_of = |v: Value| match self.f.step(self.from[v.index()] as usize) {
+            (Step::Op(Op::Bits(_, x)), makes) if makes.contains(&(v.index() as u32)) => Some(*x),
+            _ => None,
+        };
+        let word = bits_of(v).and_then(bits_of);
+        let word = word.filter(|x| self.f.type_of(*x) == self.f.type_of(v));
+        word.unwrap_or(v)
+    }
+
     /// Whether the step puts somewhere what is known to lie there.
     fn is_there(&self, step: &Step) -> bool {
         let same = |a: Value, b: Value| {
@@ -388,7 +410,11 @@ impl Folding {
         };
         let seen = &self.seen;
         match step {
-            Step::Write(var, v) => seen.variables.iter().any(|(x, y)| x == var && y == v),
+            Step::Write(var, v) => {
+                let n = self.int(*v);
+                let is = |y: Value| y == *v || n.is_some() && self.int(y) == n;
+                seen.variables.iter().any(|(x, y)| x == var && is(*y))
+            }
             Step::Op(Op::Store(v, at, on)) => {
                 let ty = self.f.type_of(*v);
                 let is = |e: &(Type, Value, i32, Value)| {
@@ -448,9 +474,13 @@ impl Folding {
             let mut step = self.f.take_step(at);
             // The older value where one is known to be the same.
             step.each_use_mut(|v| *v = self.is[v.index()]);
-            if let Step::Op(op) = &mut step {
-                self.by_its_base(op);
-                self.by_a_sum(op);
+            match &mut step {
+                Step::Op(op) => {
+                    self.by_its_base(op);
+                    self.by_a_sum(op);
+                }
+                Step::Write(_, v) => *v = self.word_of(*v),
+                _ => {}
             }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
@@ -604,7 +634,7 @@ impl Folding {
 mod tests {
     use super::*;
     use crate::ir::types::{F64, I64};
-    use crate::ir::{random, Builder, Signature};
+    use crate::ir::{random, Builder, FloatCC, Signature};
 
     /// A number times two is a sum, whichever of the two is which, and times three it is none.
     #[test]
@@ -672,6 +702,82 @@ mod tests {
         }
     }
 
+    /// A number that lies in two words, its kind and its bits, is compared as a float. Where it
+    /// stays what it was nobody writes it: its bits went through a float and back, and its kind is
+    /// what the question in front of it told. Other bits are written, and so is another kind.
+    #[test]
+    fn what_stays_is_not_written() {
+        type Back = fn(&mut Builder, [Value; 2]) -> Value;
+        let written = |is: i64, back: Back| {
+            let mut b = Builder::new(Signature::new(&[I64; 3], &[I64]));
+            let [first, turn, floats, out] = [(); 4].map(|()| b.create_block());
+            let params = b.take_params(first);
+            b.switch_to_block(first);
+            let [kind, bits] = [(); 2].map(|()| b.declare_var(I64));
+            b.def_var(kind, params[0]);
+            b.def_var(bits, params[1]);
+            b.ins().jump(turn, &[]);
+            b.switch_to_block(turn);
+            let (k, word) = (b.use_var(kind), b.use_var(bits));
+            let c = b.ins().icmp_imm_s(IntCC::Equal, k, 3);
+            b.ins().brif(c, floats, out);
+            b.switch_to_block(floats);
+            let two = [word, params[2]].map(|v| b.ins().bitcast(F64, v));
+            let c = b.ins().fcmp(FloatCC::LessThan, two[0], two[1]);
+            let stays = b.create_block();
+            b.ins().brif(c, out, stays);
+            b.switch_to_block(stays);
+            let is = b.ins().iconst(I64, is);
+            b.def_var(kind, is);
+            let v = back(&mut b, two);
+            b.def_var(bits, v);
+            b.ins().jump(turn, &[]);
+            b.switch_to_block(out);
+            let word = b.use_var(bits);
+            b.ins().return_(&[word]);
+            let (folded, idle, _) = known(b.finish(), None);
+            let f = &folded.f;
+            let writes = |var: Variable| {
+                let mut all = f.steps_of(stays).filter(|at| !idle[*at]);
+                all.any(|at| matches!(f.step(at).0, Step::Write(x, _) if *x == var))
+            };
+            (writes(kind), writes(bits))
+        };
+        // And a variable that gets a word by way of a float gets the word.
+        let mut b = Builder::new(Signature::new(&[I64], &[I64]));
+        let [first, out] = [(); 2].map(|()| b.create_block());
+        let param = b.take_params(first)[0];
+        b.switch_to_block(first);
+        let var = b.declare_var(I64);
+        let float = b.ins().bitcast(F64, param);
+        let word = b.ins().bitcast(I64, float);
+        b.def_var(var, word);
+        b.ins().jump(out, &[]);
+        b.switch_to_block(out);
+        let word = b.use_var(var);
+        b.ins().return_(&[word]);
+        let f = known(b.finish(), None).0.f;
+        let gets = f.steps().find_map(|(step, _)| match step {
+            Step::Write(_, v) => Some(*v),
+            _ => None,
+        });
+        assert_eq!(gets, Some(param));
+        let same: Back = |b, two| b.ins().bitcast(I64, two[0]);
+        assert_eq!(written(3, same), (false, false));
+        assert_eq!(written(2, same), (true, false));
+        let others: [Back; 3] = [
+            |b, two| b.ins().bitcast(I64, two[1]),
+            |b, two| {
+                let less = b.ins().fneg(two[0]);
+                b.ins().bitcast(I64, less)
+            },
+            |b, two| b.ins().fcvt_to_sint(two[0]),
+        ];
+        for (n, other) in others.into_iter().enumerate() {
+            assert_eq!(written(3, other), (false, true), "{n}");
+        }
+    }
+
     /// A place is said by the address that its sums began with. So a store to one word of a
     /// block leaves what is known of another, and nobody makes the sums.
     #[test]
@@ -722,7 +828,7 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
-        let mut chosen = 0;
+        let (mut chosen, mut words) = (0, 0);
         let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
@@ -736,6 +842,7 @@ mod tests {
             copies += folded.copies;
             turned += folded.turned;
             chosen += folded.chosen;
+            words += folded.words;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -751,7 +858,7 @@ mod tests {
         }
         println!("{early} writes early, {copies} copies less, {parts} parts more");
         println!("{before} steps are {after}, {turned} loops ask at their end");
-        println!("{chosen} questions choose");
+        println!("{chosen} questions choose, {words} floats go as words");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
@@ -761,6 +868,7 @@ mod tests {
         assert!(copies > 100, "{copies}");
         assert!(turned > 40, "{turned}");
         assert!(chosen > 15, "{chosen}");
+        assert!(words > 100, "{words}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

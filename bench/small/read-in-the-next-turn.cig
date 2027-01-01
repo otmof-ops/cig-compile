@@ -1,0 +1,35 @@
+# The same in a loop, where each turn leaves the list that it read to the next one.
+stick held = []
+
+# Puts other lists into the record that its caller has, and raises.
+pull changes_it() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 6]
+  o.all[0] = [o.n[0], 7]
+  cough "changed ${o.n[0]}"
+}
+
+pull reads(o) {
+  roll a = 0
+  roll last = null
+  for i in 0..6 {
+    try {
+      a += len(o.n)
+      last = o.n
+      a += len(last)
+      if i % 2 == 0 { a += o.size() }
+    } ashtray {
+      a += last[0] + len(o.n)
+    }
+  }
+  snuff a + len(last)
+}
+
+roll s = 0
+for i in 0..200000 {
+  stick o = {n: [i], all: [[i, i]], size: changes_it}
+  while held.len() > 0 { held.pop() }
+  held.push(o)
+  s += reads(o)
+}
+exhale s

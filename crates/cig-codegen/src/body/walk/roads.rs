@@ -30,7 +30,13 @@ impl Walk<'_> {
             }
             let to = leaders.get(i + 1).copied();
             self.from = *from;
+            let knowing = self.those_who_know(*from);
             if self.begin(b, *from)? {
+                self.block(b, *from, to)?;
+            }
+            for ways in knowing {
+                self.come_together(b, *from, ways)?;
+                self.filled = false;
                 self.block(b, *from, to)?;
             }
             self.is_aside = true;
@@ -216,6 +222,7 @@ impl Walk<'_> {
         }
         let ahead = Self::steps_brought(pc, &ways)?;
         let cold = ways.iter().all(|way| b.is_cold_block(way.block));
+        let asked = self.asked_by_all(&ways);
         let head = self.meet(b, pc, &ways, false);
         if cold {
             b.set_cold_block(head.block);
@@ -229,6 +236,12 @@ impl Walk<'_> {
         self.stand_at(b, &head);
         self.picture.ahead = ahead;
         self.read_anew(b);
+        for (r, tag) in asked {
+            if let What::Any(_, bits) = self.picture.regs[r as usize].what {
+                let v = narrowed(b, tag, bits);
+                self.is_seen_as(r, What::of(tag, v));
+            }
+        }
         Ok(())
     }
 
@@ -391,8 +404,17 @@ impl Walk<'_> {
             }
         };
         let block = self.brings_steps(b, to, block);
+        if let Some((jump, on)) = self.leads_apart(to) {
+            self.jumps_by_itself(b, (to, jump, on), block)?;
+            self.picture = was;
+            return Ok(());
+        }
         if let Some((question, leads)) = self.leads_past(to) {
             self.goes_past(b, (to, question, leads), block)?;
+            self.picture = was;
+            return Ok(());
+        }
+        if self.forgives(b, to, block)? {
             self.picture = was;
             return Ok(());
         }
@@ -426,6 +448,51 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// The variables that say how often a whole number was met in a loop over a list of floats.
+    pub(super) fn begin_with_no_whole_one(&mut self, b: &mut Builder) {
+        let Some(seen) = self.g.seen else { return };
+        for pc in seen.wholes.difference(&seen.bets) {
+            let met = b.declare_var(types::I64);
+            let none = self.int(b, 0);
+            b.def_var(met, none);
+            self.met_wholes.insert(*pc, met);
+        }
+    }
+
+    /// `block` is the end of a turn that has gone aside, on its way to the loop at `to`. In a loop
+    /// over a list of floats it has met a whole number, and one now and then is what's expected: the
+    /// first one of a run through the loop is forgiven, and the way leads back to where it came
+    /// from. The second one leads to the general version. False where the loop is none of these.
+    ///
+    /// A table of 30 by 30 such numbers has one in a loop as a rule, if it has any. But two side by
+    /// side aren't forgiven ([`Walk::is_beside_another`]).
+    fn forgives(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<bool> {
+        let is_one = self.is_aside && self.turning.is_none();
+        let has_both = self.heads.contains_key(&to) && self.again_heads.contains_key(&to);
+        let Some(met) = (self.met_wholes.get(&to).copied()).filter(|_| is_one && has_both) else {
+            return Ok(false);
+        };
+        b.switch_to_block(block);
+        let n = b.use_var(met);
+        let more = b.ins().iadd_imm_s(n, 1);
+        b.def_var(met, more);
+        let [first, others] = [(); 2].map(|()| b.create_block());
+        b.set_cold_block(first);
+        b.set_cold_block(others);
+        b.ins().brif(n, others, first);
+        let here = self.picture.clone();
+        b.switch_to_block(first);
+        let head = self.heads.remove(&to).ok_or("a loop with no head")?;
+        self.fit(b, to, &head, true)?;
+        self.heads.insert(to, head);
+        self.picture = here;
+        b.switch_to_block(others);
+        let head = (self.again_heads.remove(&to)).ok_or("a loop with no second head")?;
+        self.fit(b, to, &head, true)?;
+        self.again_heads.insert(to, head);
+        Ok(true)
+    }
+
     /// Fill the start of the block at `pc`: what the ways to it bring is made one
     /// picture. False where no way leads there.
     fn begin(&mut self, b: &mut Builder, pc: u32) -> Made<bool> {
@@ -451,13 +518,18 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
+            if let Some(met) = self.met_wholes.get(&pc).copied() {
+                let none = self.int(b, 0);
+                b.def_var(met, none);
+            }
             self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
         self.read_anew(b);
         self.heads.insert(pc, head);
-        if self.g.seen.is_some_and(|seen| seen.bets.contains(&pc)) {
+        let is_bet = |seen: &Seen| seen.bets.contains(&pc) || seen.wholes.contains(&pc);
+        if self.g.seen.is_some_and(is_bet) {
             // Its second version's head is made of what is known here. So what no turn changes is
             // in the same variables for both, and nobody has to bring it there.
             let way = self.way(b.current_block().ok_or("no block is filled")?);
@@ -495,14 +567,20 @@ impl Walk<'_> {
         let head = Head {
             block: b.create_block(),
             regs,
+            sure: Vec::new(),
+            either: Vec::new(),
             maps: Vec::new(),
             lists: Vec::new(),
+            plain: Vec::new(),
+            made_plain: Vec::new(),
+            walks: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
             keys: Vec::new(),
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            read_out: Vec::new(),
             inside: Vec::new(),
             stops: None,
             most: None,

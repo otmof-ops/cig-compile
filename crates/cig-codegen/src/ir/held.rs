@@ -2448,8 +2448,136 @@ fn late_homes() -> Vec<Vec<Function>> {
     all
 }
 
+/// A loop inside gives a variable a word in each turn, and other variables have all the registers
+/// there. Somebody else wants the one that the word is in, so it goes home. Behind that loop
+/// nobody asks for the variable until it has another word, and in the loop around it shares a
+/// register with one that is written meanwhile. The word is asked for behind that, so the
+/// variable's place is not where it goes.
+///
+/// Or the other variable is written on a cold way out, which still has the registers of the loop
+/// inside, and both are asked for where that comes to the loop around.
+fn given_in_a_loop_inside(on_a_cold_way: bool) -> Function {
+    const INTS: i32 = arena::INTS.start;
+    let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    // Places that the loop inside reads from in each turn.
+    let places = [3, 5, 7, 9, 11, 13].map(|n| {
+        let var = b.declare_var(I64);
+        let mask = b.ins().iconst(I64, 24);
+        let on = b.ins().imul_imm_s(params[1], n);
+        let on = b.ins().band(on, mask);
+        let at = b.ins().iadd(params[0], on);
+        b.def_var(var, at);
+        var
+    });
+    let [given, other, left, turns, sum] = [(); 5].map(|()| b.declare_var(I64));
+    b.def_var(sum, params[2]);
+    b.def_var(given, params[1]);
+    let nine = b.ins().iconst(I64, 9);
+    b.def_var(turns, nine);
+    let [around, inside, asks, gives, goes_on] = [(); 5].map(|()| b.create_block());
+    let [middle, aside, behind, last, end] = [(); 5].map(|()| b.create_block());
+    b.set_cold_block(middle);
+    b.set_cold_block(aside);
+    b.ins().jump(around, &[]);
+    b.switch_to_block(around);
+    let four = b.ins().iconst(I64, 4);
+    b.def_var(left, four);
+    let t = b.use_var(turns);
+    let c = b.ins().icmp_imm_s(IntCC::Equal, t, 6);
+    b.ins().brif(c, middle, inside);
+    // Once the loop inside begins in its middle, and the variable has another word.
+    b.switch_to_block(middle);
+    b.def_var(given, params[2]);
+    b.ins().jump(goes_on, &[]);
+    b.switch_to_block(inside);
+    let n = b.use_var(left);
+    let mut all = n;
+    for place in places {
+        let at = b.use_var(place);
+        let v = b.ins().load(I64, at, INTS);
+        all = b.ins().iadd(all, v);
+    }
+    add_to(&mut b, sum, all);
+    let read = [8, 16, 24].map(|on| b.ins().load(I64, params[0], INTS + on));
+    let word = b.ins().load(I64, params[0], INTS);
+    let c = b.ins().icmp_imm_s(IntCC::Equal, all, 77);
+    b.ins().brif(c, aside, asks);
+    b.switch_to_block(asks);
+    // The write comes in front of the last question, and behind it each of these wants a register.
+    let mut asked = b.ins().iadd_imm_s(n, -1);
+    let (behind_it, out) = (b.create_block(), b.create_block());
+    if on_a_cold_way {
+        b.ins().brif(asked, behind_it, out);
+        b.switch_to_block(behind_it);
+        asked = b.ins().iadd_imm_s(all, -78);
+    }
+    let made = [0, 1, 2].map(|n| b.ins().isub(read[n], read[(n + 1) % 3]));
+    for (v, w) in made.into_iter().zip(read) {
+        let both = b.ins().band(v, w);
+        add_to(&mut b, sum, both);
+    }
+    let found = b.create_block();
+    b.ins()
+        .brif(asked, gives, if on_a_cold_way { found } else { out });
+    if on_a_cold_way {
+        b.set_cold_block(found);
+        b.switch_to_block(found);
+        let ways = [(); 2].map(|()| b.create_block());
+        let c = b.ins().icmp_imm_s(IntCC::Equal, t, 5);
+        b.ins().brif(c, ways[0], ways[1]);
+        for (way, v) in ways.into_iter().zip([params[1], all]) {
+            b.set_cold_block(way);
+            b.switch_to_block(way);
+            b.def_var(other, v);
+            b.ins().jump(behind, &[]);
+        }
+    }
+    b.switch_to_block(gives);
+    b.def_var(given, word);
+    b.ins().jump(goes_on, &[]);
+    b.switch_to_block(goes_on);
+    let n = b.use_var(left);
+    let n = b.ins().iadd_imm_s(n, -1);
+    b.def_var(left, n);
+    b.ins().jump(inside, &[]);
+    // This way out asks for what the variable was given a turn before.
+    b.switch_to_block(aside);
+    let v = b.use_var(given);
+    add_to(&mut b, sum, v);
+    b.ins().jump(last, &[]);
+    b.switch_to_block(out);
+    let v = b.ins().isub(params[2], t);
+    either(&mut b, t, 5, other, v, params[1]);
+    b.ins().jump(behind, &[]);
+    b.switch_to_block(behind);
+    let v = b.use_var(other);
+    add_to(&mut b, sum, v);
+    let n = b.use_var(left);
+    add_to(&mut b, sum, n);
+    b.def_var(given, word);
+    let next = b.create_block();
+    b.ins().jump(next, &[]);
+    b.switch_to_block(next);
+    let v = b.use_var(given);
+    let v = b.ins().imul_imm_s(v, 7);
+    add_to(&mut b, sum, v);
+    b.ins().jump(last, &[]);
+    b.switch_to_block(last);
+    let t = b.use_var(turns);
+    let less = b.ins().iadd_imm_s(t, -1);
+    b.def_var(turns, less);
+    b.ins().brif(less, around, end);
+    b.switch_to_block(end);
+    let all = b.use_var(sum);
+    b.ins().return_(&[all]);
+    b.finish()
+}
+
 /// How many of [`by_hand`]'s units [`short_lives`] makes, the last ones.
-const SHORT_LIVES: usize = 11;
+const SHORT_LIVES: usize = 13;
 
 /// A loop of nine turns for the functions below: `turns` counts them, `sum`
 /// is what the function gives back, and `body` fills the turn from the block
@@ -2617,6 +2745,8 @@ fn short_lives() -> Vec<Vec<Function>> {
         b.ins().jump(last, &[]);
         last
     })]);
+    all.push(vec![given_in_a_loop_inside(false)]);
+    all.push(vec![given_in_a_loop_inside(true)]);
     // A loop's first block takes two values, and the way back brings them the
     // other way round: each is written while the other is still to be read.
     {
@@ -3871,7 +4001,7 @@ fn the_functions_by_hand_have_what_moves_go_by() {
 }
 
 /// The functions by hand of [`short_lives`] are what they say they are, on
-/// both machines: in the first four two variables have one register in the
+/// both machines: in the first six two variables have one register in a
 /// loop, and in the last five, where the lives meet by a value alone, none
 /// have; and what a block took is a variable's in the two that have such.
 #[test]
@@ -3883,13 +4013,13 @@ fn the_functions_by_hand_have_short_lives() {
             .iter()
             .map(|unit| crate::flint::shared_registers(&unit[0], arch))
             .collect();
-        assert_eq!(shared, [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
+        assert_eq!(shared, [1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
     }
     let taken: Vec<usize> = own
         .iter()
         .map(|unit| crate::flint::taken(&unit[0]))
         .collect();
-    assert_eq!(taken, [0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(taken, [0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
 }
 
 /// What the product asks for code, as a back end of its own: a function our

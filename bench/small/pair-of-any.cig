@@ -1,0 +1,11 @@
+# The same from a function that might give a text and a number.
+pull two(n) {
+  if n < 0 { snuff ["x", n] }
+  snuff [n, n + 1]
+}
+roll s = 0
+for turn in 0..8000000 {
+  stick p = two(turn)
+  s += p[0] * p[1] % 7
+}
+exhale s

@@ -1,0 +1,17 @@
+# The sum of a list of floats where each is kept between two others.
+pull clamped(xs, lo, hi) {
+  roll sum = 0.0
+  for x in xs {
+    roll v = x
+    if v < lo { v = lo }
+    if v > hi { v = hi }
+    sum += v
+  }
+  snuff sum
+}
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..40000 { s += clamped(xs, 100.5, 800.25) }
+exhale s

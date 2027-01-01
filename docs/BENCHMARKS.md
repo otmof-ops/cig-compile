@@ -79,6 +79,21 @@ Two sizes differ from #30's table, on purpose. `strbuild` appends 10,000 times, 
 
 `orchestrate` is cig-orchestrator's own `orchestrate.cig`, the copy the differential suite already carries in `tests/corpus/cig-orchestrator/` (12.5k lines), run with `help`: the whole program is read, checked and started, and one command answers. Its `.expect` is that copy's help text. It times what a large program pays to start, interpreted and compiled; `cigcompile bench --orchestrate <file>` still times a full build of any copy.
 
+## Lists of a few items: `bench/small`
+
+Most lists that a program makes have a handful of items, and many of them none. What one of these costs is a few tens of cycles, so an instruction more or a question in the wrong place shows there, and nowhere in the set above. `bench/small` has 38 programs of a few lines that each make such a list in every turn, hand one over or read one: an empty list, a pair, a stack that runs empty, what `map`, `filter`, `split` and `sort` give.
+
+[`pairs.py`](../bench/small/pairs.py) runs them by two or more builds of cig and its compiler, and sets each beside the first one:
+
+```
+bench/small/pairs.py BASE NEW        # folders with cig, cig-cherry and cigcompile
+bench/small/pairs.py BASE NEW --only pair,stack --ways warmed --rows runs.tsv
+```
+
+It counts the processor's cycles outside of the kernel (`perf stat`), of each program as `cigcompile` builds it with no runs before it, and under `cig run` once its machine code is kept. Each is run over three paths of different lengths, since that moves its memory. Every run has to end by itself and print what its `.expect` file says, and none has a limit to its steps. The script ends with status 1 if a program takes more than 1.02 of the first one's cycles, or all together more than 1.00.
+
+It's for two builds on one machine, and not for a check of every pull request: whoever changes how lists are made, lie or go runs it before and after ([0057](decisions/0057-a-list-of-one-kind-is-read-where-its-numbers-lie.md)).
+
 ## Stage A, measured
 
 The table below is cig 1.15.0's, measured with the references as they were before the rewrite of 2026-11-15; [BENCHMARKS-2026-11-23-stage-c.md](BENCHMARKS-2026-11-23-stage-c.md) is the first reading of stage `c`'s native code, on three programs made of the functions it compiles; [BENCHMARKS-2026-11-15.md](BENCHMARKS-2026-11-15.md) measures cig 1.24.0 and stage `b` programs against the rewritten ones.

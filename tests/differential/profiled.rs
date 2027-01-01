@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use cig_native::format::Section;
 use cig_native::profile::{Profile, Seen};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::value;
 use cigscript::cig_bytecode as bc;
 use cigscript::program;
@@ -687,6 +687,8 @@ fn without_one(seen: TagSet, n: u32) -> TagSet {
 /// called ([`others_called`]): the one that it names may be compiled into
 /// the caller, and then a call of any other has to be told from it.
 ///
+/// How the lists lay is a lie wherever there still are any ([`another_way`]).
+///
 /// A field's record says maps of one shape that nobody met, and that the
 /// field is in it. A method's says one kind of receiver that wasn't there. A
 /// lean body takes both at their word (cig-compile's decision 0047), and
@@ -704,8 +706,8 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
             let d = code
                 .as_ref()
                 .and_then(|code| code.get(site.pc as usize).copied().flatten());
-            let (left, right) = match &mut site.seen {
-                Seen::Operands { left, right } => (left, right),
+            let (left, right, lists) = match &mut site.seen {
+                Seen::Operands { left, right, lists } => (left, right, lists),
                 Seen::Call { callees, .. } => {
                     others_called(callees, site.pc, &functions);
                     continue;
@@ -715,8 +717,9 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
                     (*shapes, *more) = (vec![another_shape(shapes, name)], false);
                     continue;
                 }
-                Seen::Method { receiver } => {
+                Seen::Method { receiver, lists } => {
                     *receiver = never_seen(*receiver, &LIST_FIRST);
+                    *lists = another_way(*receiver, *lists, site.pc);
                     continue;
                 }
             };
@@ -726,16 +729,30 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
                 _ => &NUMBERS_FIRST,
             };
             let (side, order) = match right.is_empty() || site.pc % 2 == 0 {
-                true => (left, object),
+                true => (&mut *left, object),
                 false => (right, &NUMBERS_FIRST),
             };
             *side = match side.len() {
                 2.. if site.pc % 4 < 2 => without_one(*side, site.pc / 4),
                 _ => never_seen(*side, order),
             };
+            *lists = another_way(*left, *lists, site.pc);
         }
     }
     lies
+}
+
+/// A way in which none of the lists lay that a site met, which says that it saw `of`: none where that
+/// is no list. The one that `n` counts to goes first.
+fn another_way(of: TagSet, lay: Lists, n: u32) -> Lists {
+    let all = [Lists::VALUES, Lists::INTS, Lists::FLOATS, Lists::BOOLS];
+    let from = n as usize / 2 % all.len();
+    let mut others = (all.iter().cycle().skip(from).take(all.len())).filter(|way| !lay.has(**way));
+    let is_there = of.has(value::LIST);
+    others
+        .next()
+        .filter(|_| is_there)
+        .map_or(Lists::NONE, |way| *way)
 }
 
 /// The field that the instruction reads or writes.
@@ -804,7 +821,7 @@ pub fn lying_about(seen: &Profile, guess: &cig_codegen::HeldGuess) -> Profile {
     let mut lies = seen.clone();
     for f in lies.functions.iter_mut().filter(|f| f.index == guess.func) {
         for site in &mut f.sites {
-            let Seen::Operands { left, right } = &mut site.seen else {
+            let Seen::Operands { left, right, lists } = &mut site.seen else {
                 continue;
             };
             if guess.sites.contains(&(site.pc, false)) {
@@ -812,6 +829,9 @@ pub fn lying_about(seen: &Profile, guess: &cig_codegen::HeldGuess) -> Profile {
             }
             if guess.sites.contains(&(site.pc, true)) {
                 *right = lie;
+            }
+            if !left.has(value::LIST) {
+                *lists = Lists::NONE;
             }
         }
     }
@@ -1149,7 +1169,11 @@ pub fn knows_a_profile_that_lies() {
     let (list, map, none) = (TagSet::LIST, TagSet::MAP, TagSet::NONE);
     let operands = |pc: u32, left: TagSet, right: TagSet| Site {
         pc,
-        seen: Seen::Operands { left, right },
+        seen: Seen::Operands {
+            left,
+            right,
+            lists: Lists::NONE,
+        },
     };
     let field = |pc: u32, shapes: &[&[&str]]| Site {
         pc,
@@ -1162,7 +1186,10 @@ pub fn knows_a_profile_that_lies() {
     };
     let method = |receiver: TagSet| Site {
         pc: 6,
-        seen: Seen::Method { receiver },
+        seen: Seen::Method {
+            receiver,
+            lists: Lists::NONE,
+        },
     };
     let nobodys = "nobody has this key";
     let record = |index: u32, sites: Vec<Site>| Function {
@@ -1237,8 +1264,12 @@ pub fn knows_a_profile_that_lies() {
     assert_eq!(lies, want, "a profile that lies");
     for (told, was) in lies.functions.iter().zip(&seen.functions) {
         for (lie, truth) in told.sites.iter().zip(&was.sites) {
-            let (Seen::Operands { left, right }, Seen::Operands { left: l, right: r }) =
-                (&lie.seen, &truth.seen)
+            let (
+                Seen::Operands { left, right, .. },
+                Seen::Operands {
+                    left: l, right: r, ..
+                },
+            ) = (&lie.seen, &truth.seen)
             else {
                 continue;
             };
@@ -1323,7 +1354,11 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
     let (int, float) = (TagSet::INT, TagSet::FLOAT);
     let operands = |pc: u32, left: TagSet, right: TagSet| Site {
         pc,
-        seen: Seen::Operands { left, right },
+        seen: Seen::Operands {
+            left,
+            right,
+            lists: Lists::NONE,
+        },
     };
     let of = |sites: Vec<Site>| Profile {
         functions: vec![Function {

@@ -1,0 +1,82 @@
+# A walk makes a list of what its function gives. Where that is of one kind by all that the program shows, each number goes into a
+# list for such numbers at once. Everybody goes over these lists here: one that nobody goes over has values.
+pull total(xs) {
+  roll s = 0
+  for x in xs { s += x }
+  snuff s
+}
+pull shown(xs) {
+  stick out = []
+  for x in xs { out.push("${x}") }
+  snuff out.join(" ")
+}
+stick few = [5, 3, 9, 1]
+stick many = range(0, 200)
+stick parts = [0.5, 1.5, -2.5]
+stick none = []
+
+# Whole numbers, fractions and bools, out of lists of each of these, of few and of many.
+pull each(ints, floats, n) {
+  stick twice = ints.map(pack(x) => x * 2)
+  stick halves = ints.map(pack(x) => x * 0.5)
+  stick above = ints.map(pack(x) => x > n)
+  stick up = floats.map(pack(x) => x + n)
+  stick small = ints.filter(pack(x) => x < n)
+  stick positive = floats.filter(pack(x) => x > 0)
+  snuff [total(twice), total(halves), shown(above), total(up), shown(small), shown(positive)]
+}
+for turn in 0..40 { stick all = each(few, parts, turn % 10); if turn > 37 { exhale all } }
+for turn in 0..40 { stick all = each(many, parts, turn * 5); if turn > 38 { exhale all[0], all[1], all[4], all[5] } }
+exhale each(none, none, 1)
+
+# What was made gets more, of its own kind and of another, and runs empty and is filled again.
+pull goes_on(xs, v) {
+  stick made = xs.map(pack(x) => x + 1)
+  made.push(v)
+  made[0] = v
+  stick s = shown(made)
+  while made.len() > 0 { made.pop() }
+  made.push(v)
+  snuff "${s}, then ${shown(made)}"
+}
+for v in [7, 0.5, true, "text", null, [1]] { for turn in 0..9 { stick s = goes_on(few, v); if turn == 8 { exhale s } } }
+
+# The function raises now and then, and what was made so far is gone. Or it calls one that isn't in place.
+pull checked(x, limit) {
+  if x > limit { cough "${x} is too large" }
+  snuff x * 3
+}
+pull some(xs, limit) {
+  try {
+    snuff total(xs.map(pack(x) => checked(x, limit)))
+  } ashtray e {
+    snuff e.message
+  }
+}
+for turn in 0..30 { stick s = some(few, turn % 12); if turn > 20 { exhale s } }
+pull falls(n) { if n < 2 { snuff n }; snuff falls(n - 1) + falls(n - 2) }
+for turn in 0..20 { stick s = total(few.map(pack(x) => falls(x))); if turn == 19 { exhale s } }
+
+# A walk in a walk, and one over what another has made.
+pull grid(n) {
+  stick rows = range(0, n).map(pack(y) => range(0, n).map(pack(x) => x * y))
+  roll s = 0
+  for row in rows { s += total(row.map(pack(x) => x + 1).filter(pack(x) => x % 2 == 1)) }
+  snuff s
+}
+for n in 0..12 { exhale grid(n) }
+
+# The function writes to the list that it's called for, which gets longer under the walk. Or it makes that one of values.
+pull writes(xs, v) {
+  stick made = xs.map(pack(x) { xs.push(v); snuff x * 2 })
+  snuff "${shown(made)} of ${xs.len()}"
+}
+for turn in 0..12 { stick s = writes(few.slice(0), [turn, turn, "v"][turn % 3]); if turn > 8 { exhale s } }
+
+# More than a list has room for in its own block, of a filter that says yes to nearly all of them.
+pull nearly_all(xs, but) { snuff xs.filter(pack(x) => x != but) }
+for turn in 0..30 { stick s = nearly_all(many, turn); if turn == 29 { exhale total(s), s.len(), s[29], s[-1] } }
+
+# What the function gives is a whole number at times and a fraction at others.
+pull in_half(xs) { snuff xs.map(pack(x) => x / 2) }
+for turn in 0..20 { stick s = in_half([turn, 4, 8]); if turn > 16 { exhale shown(s), total(s) } }

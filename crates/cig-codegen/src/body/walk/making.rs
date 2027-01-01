@@ -359,12 +359,151 @@ impl Walk<'_> {
         if values.is_empty() || values.len() > MOST {
             return self.by_the_runtime(b, d);
         }
+        let lie = (self.g.reach).makes(self.g.function_at(d.pc), self.g.at(d.pc).pc);
+        let form = self.form_to_come(d.pc);
+        if let Some(form) = form.filter(|form| *form != Form::Values) {
+            let is_said = !matches!(lie, Some(Lie::Met(_)));
+            return self.list_of_numbers(b, d, (form, is_said));
+        }
         let parts = self.all_of(b, values)?;
         let (next, room) = (d.pc + d.width, self.room_for(d, parts.len()));
         let block = self.filled(b, next, (value::LIST, room), (values, &parts));
+        // Where its readers have met lists of several kinds, and these may be of one, the runtime looks
+        // at them.
+        let tags: BTreeSet<u8> = parts.iter().filter_map(|what| what.tag()).collect();
+        let may_be = tags.len() < 2 && tags.iter().all(|tag| *tag < value::OWNS);
+        if lie == Some(Lie::Unknown) && may_be {
+            self.settles(b, block, None);
+            self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
+            self.made.insert(block);
+            return Ok(());
+        }
         self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
         self.knows_the_list(b, block, &parts, room);
         Ok(())
+    }
+
+    /// The same of a list that never has anything but numbers or bools of one kind, as far as
+    /// anybody can say, or mostly: they lie in it as such ([`cig_native::Helpers::new_flat`]). If
+    /// it's known that these aren't of one kind they are values. If that isn't known, and they
+    /// aren't what is expected, the runtime looks once more what they are.
+    ///
+    /// The program may not say it (`is_said`), but only what the readers of such lists have met in the
+    /// runs. Then no second version is made of the block for the case that these are something else.
+    fn list_of_numbers(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (form, is_said): (Form, bool),
+    ) -> Made<()> {
+        let values = typed::operands(d, self.g.f);
+        let next = d.pc + d.width;
+        let of = values.iter().map(|of| match of {
+            Operand::Reg(r) => Of::Reg(u32::from(*r)),
+            Operand::Const(k) => Of::Const(u32::from(*k)),
+        });
+        let of: Vec<Of> = of.collect();
+        for of in &of {
+            if let Of::Reg(r) = of {
+                self.look_if_unseen(b, *r)?;
+            }
+        }
+        let tags = of.iter().map(|of| self.tag_of_operand(*of));
+        let tags = tags.collect::<Made<Vec<Option<u8>>>>()?;
+        // What is known of them goes before what is expected.
+        let known = tags.iter().flatten().next().copied();
+        let its = |form: &Form| form.tag().is_some() && form.tag() == known;
+        let form = Form::ALL.into_iter().find(its).unwrap_or(form);
+        let (Some(tag), Some(kind)) = (form.tag(), form.kind()) else {
+            return Err("numbers that lie as values".to_string());
+        };
+        let may_be = tags.iter().all(|is| is.is_none_or(|is| is == tag));
+        let are_known = tags.iter().all(|is| *is == Some(tag));
+        let each: Vec<(Of, u8)> = of.iter().map(|of| (*of, tag)).collect();
+        if !may_be || !are_known && !(is_said && self.goes_on_with(b, d.pc, &each)?) {
+            let parts = self.all_of(b, values)?;
+            let room = self.room_for(d, parts.len());
+            let block = self.filled(b, next, (value::LIST, room), (values, &parts));
+            if may_be {
+                self.settles(b, block, Some(tag));
+            }
+            self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
+            self.made.insert(block);
+            return Ok(());
+        }
+        let mut parts: Vec<What> = Vec::new();
+        for (of, tag) in each {
+            parts.push(self.get(b, d.pc, of, tag)?);
+        }
+        let room = self.room_for(d, parts.len());
+        let (block, items) = self.empty_for(b, (form, kind), room);
+        for (n, what) in (0..).zip(&parts) {
+            let v = payload(*what).ok_or("a number of no kind")?;
+            b.ins().store(v, items, n * form.size() as i32);
+        }
+        let len = self.int(b, parts.len() as i64);
+        Self::says_length(b, block, form, len);
+        self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
+        self.picture.lists.push(List {
+            block,
+            form,
+            items,
+            len,
+        });
+        self.made.insert(block);
+        Ok(())
+    }
+
+    /// The list at `block`, which was made here and is held once, has its items as such from here on
+    /// if they are of one kind that can ([`cig_native::Helpers::settles`]). It may move them.
+    ///
+    /// Where whoever reads the list expects items of one kind, `only` those settle. One that begins
+    /// with something else is a list of values to such a reader either way.
+    pub(super) fn settles(&mut self, b: &mut Builder, block: Value, only: Option<u8>) {
+        let on = only.map(|tag| {
+            let [has, may, on] = [(); 3].map(|()| b.create_block());
+            if b.is_cold() {
+                for block in [has, may, on] {
+                    b.set_cold_block(block);
+                }
+            }
+            let len = Self::length_as(b, block, Form::Values);
+            b.ins().brif(len, has, on);
+            b.switch_to_block(has);
+            let items = b.ins().load(ADDRESS, block, LIST_ITEMS);
+            let its = b.ins().load(types::I8, items, TAG);
+            let is = b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(tag));
+            b.ins().brif(is, may, on);
+            b.switch_to_block(may);
+            on
+        });
+        let ctx = b.use_var(self.ctx);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, HLP_SETTLES);
+        b.ins().call_indirect(self.settles_sig, f, &[ctx, block]);
+        if let Some(on) = on {
+            b.ins().jump(on, &[]);
+            b.switch_to_block(on);
+        }
+        self.picture.lists.retain(|known| known.block != block);
+        self.picture.items.retain(|known| known.block != block);
+        self.picture.plain.retain(|known| known.block != block);
+    }
+
+    /// How much that is, for the runtime.
+    fn room_says(&mut self, b: &mut Builder, room: Room) -> Value {
+        match room {
+            Room::Of(room) => b.ins().iconst(types::I32, room as i64),
+            Room::Says(times) => {
+                let less = b.ins().iadd_imm_s(times, -1);
+                let is = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedLessThan, less, AT_ONCE as i64);
+                let one = self.int(b, 1);
+                let room = b.ins().select(is, times, one);
+                b.ins().ireduce(types::I32, room)
+            }
+        }
     }
 
     /// The room for the list that `d` makes: for the `n` items it has, or for as many as it has
@@ -434,6 +573,10 @@ impl Walk<'_> {
         self.picture.lists.retain(|list| list.block != before);
         self.picture.items.retain(|item| item.block != before);
         let block = b.use_var(gives.1);
+        // It lies as that one did, and may have nothing in it.
+        if self.has_only_values(before) {
+            self.picture.has_only_values(block, false);
+        }
         self.has_another(r);
         self.picture.regs[r as usize] = Reg {
             what: What::Block(value::LIST, block),
@@ -453,7 +596,16 @@ impl Walk<'_> {
             _ => b.ins().load(ADDRESS, block, LIST_ITEMS),
         };
         let len = self.int(b, parts.len() as i64);
-        self.picture.lists.push(List { block, items, len });
+        // (One with no memory chooses when it gets its first item.)
+        if !matches!(room, Room::Of(0)) {
+            self.is_one_of_values(block);
+        }
+        self.picture.lists.push(List {
+            block,
+            form: Form::Values,
+            items,
+            len,
+        });
         self.made.insert(block);
         self.audit_filled(b, (value::LIST, block), parts.len(), items);
         for (at, what) in (0..).step_by(value::SIZE).zip(parts) {
@@ -462,12 +614,135 @@ impl Walk<'_> {
         }
     }
 
+    /// A list with nothing in it, whose memory is for so many items of this form and kind, and where
+    /// the first one goes.
+    ///
+    /// It's made as any other list, and gets in its head what says that its memory isn't for values
+    /// ([`cig_native::block`]). That's two stores. Only where its items don't go into its own block, or
+    /// nobody knows yet how many there will be, the runtime does both.
+    fn empty_for(
+        &mut self,
+        b: &mut Builder,
+        (form, kind): (Form, u16),
+        room: Room,
+    ) -> (Value, Value) {
+        let in_one = value::SIZE / form.size() as usize;
+        let own = match room {
+            Room::Of(many @ 1..=block::FEW) => Some(many),
+            Room::Of(many) => Some(many.div_ceil(in_one)),
+            _ => None,
+        };
+        let Some(own) = own.filter(|own| (1..=block::OWN).contains(own)) else {
+            let kind = b.ins().iconst(types::I32, i64::from(kind));
+            let room = self.room_says(b, room);
+            let block = self.helper(b, HLP_NEW_FLAT, self.flat_sig, &[kind, room]);
+            return (block, b.ins().load(ADDRESS, block, LIST_ITEMS));
+        };
+        let given = b.ins().iconst(types::I32, own as i64);
+        let block = self.helper(b, HLP_NEW_LIST, self.made_sig, &[given]);
+        // `busy`, how many functions have captured it, and its state are one word.
+        const _: () =
+            assert!(block::FUNCTIONS == block::BUSY + 4 && block::STATE == block::BUSY + 6);
+        let state = (own as u64) << block::OWN_SHIFT | u64::from(kind);
+        let word = u64::from(block::FLAT as u32) | state << 48;
+        let word = b.ins().iconst(types::I64, word as i64);
+        b.ins().store(word, block, BUSY);
+        let room = b.ins().iconst(types::I32, (own * in_one) as i64);
+        b.ins().store(room, block, LIST_ROOM);
+        (block, b.ins().iadd_imm_s(block, i64::from(VALUES)))
+    }
+
+    /// Whether the list that `d` makes will have something in it, as a rule: there's a loop behind that
+    /// puts something in, or the list goes under a key at once, as in `m[k] = []`. Whoever groups
+    /// things begins with that, and puts the first one in a moment later. Where an error is caught
+    /// doesn't count: most runs never come there.
+    fn is_to_be_filled(&self, d: &DecodedInstr) -> bool {
+        let next = d.pc + d.width;
+        let then = self.g.code.get(next as usize).copied().flatten();
+        if then.is_some_and(|then| then.op == Op::SETINDEX && then.c == d.a) {
+            return true;
+        }
+        // The code of a handler goes from its beginning to where the jump over it leads.
+        let is_caught = |pc: u32| {
+            self.g.flow.handler_entries.iter().any(|handler| {
+                let begins = handler.handler_pc;
+                let code = self.g.code.get(..begins as usize).unwrap_or_default();
+                let over = code.iter().rev().flatten().next();
+                let ends = over
+                    .filter(|over| over.op == Op::JMP)
+                    .and_then(flow::target_of);
+                pc >= begins && ends.is_none_or(|ends| pc < ends)
+            })
+        };
+        let puts = |x: &DecodedInstr| {
+            if !is_push(self.g.f, x) || is_caught(x.pc) {
+                return false;
+            }
+            // A call has its list in a register of its own, where it was put a moment ago.
+            let before = self.g.code.get(next as usize..x.pc as usize);
+            let mut before = before.unwrap_or_default().iter().rev().flatten();
+            let last = before.find(|y| typed::writes(y).regs.iter().any(|(r, _)| *r == x.a));
+            let of = match last {
+                Some(last) if last.op == Op::MOV => last.b_u,
+                _ => x.a,
+            };
+            of == d.a
+        };
+        // (What a method was called on has a record of its own.)
+        let sites = &self.g.sites;
+        let has_met = |x: &DecodedInstr| sites.has_met(x.pc) || sites.receiver(x.pc).is_some();
+        let mut behind = self.loops.iter().filter(|(begins, _)| *begins >= next);
+        behind.any(|(begins, _)| {
+            // Where runs went round that loop and none came to the push, the next one won't either.
+            let was_run = self.turn(*begins).any(has_met);
+            let mut all = self.turn(*begins);
+            all.any(|x| (!was_run || has_met(x)) && puts(x))
+        })
+    }
+
     /// `newlist A, n` and `newmap A, n`: one with nothing in it, and room for the `n`
     /// that come next.
     pub(super) fn new_one(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         // A map that is to have more than a record has is made another way.
         if d.b_u as usize > MOST {
             return self.by_the_runtime(b, d);
+        }
+        // A list that is written with nothing in it, and gets something that lies in one form for
+        // all that anybody can tell, is made with the memory that it would get with the first one if
+        // it's likely to get one. Many a list never does.
+        let is_empty = (d.op, d.b_u) == (Op::NEWLIST, 0);
+        let form = self
+            .form_to_come(d.pc)
+            .filter(|_| is_empty && self.is_to_be_filled(d));
+        if let Some(form) = form {
+            let room = Room::Of(form.first_ones());
+            let (block, items) = match form.kind() {
+                Some(kind) => self.empty_for(b, (form, kind), room),
+                None => {
+                    let room = self.room_says(b, room);
+                    let block = self.helper(b, HLP_NEW_LIST, self.made_sig, &[room]);
+                    (block, b.ins().load(ADDRESS, block, LIST_ITEMS))
+                }
+            };
+            self.gets(
+                b,
+                d.pc + d.width,
+                d.a,
+                What::Block(value::LIST, block),
+                Kinds::LIST,
+            );
+            let len = self.int(b, 0);
+            if form == Form::Values {
+                self.is_one_of_values(block);
+            }
+            self.picture.lists.push(List {
+                block,
+                form,
+                items,
+                len,
+            });
+            self.made.insert(block);
+            return Ok(());
         }
         // A map that is written with no field mostly gets some, and has room for a few of
         // them, as the runtime's own has.
@@ -559,18 +834,7 @@ impl Walk<'_> {
             };
             self.holds_too(b, next, r, *what);
         }
-        let given = match room {
-            Room::Of(room) => b.ins().iconst(types::I32, room as i64),
-            Room::Says(times) => {
-                let less = b.ins().iadd_imm_s(times, -1);
-                let is = b
-                    .ins()
-                    .icmp_imm_s(IntCC::UnsignedLessThan, less, AT_ONCE as i64);
-                let one = self.int(b, 1);
-                let room = b.ins().select(is, times, one);
-                b.ins().ireduce(types::I32, room)
-            }
-        };
+        let given = self.room_says(b, room);
         let by = match tag {
             value::MAP => HLP_NEW_MAP,
             _ => HLP_NEW_LIST,

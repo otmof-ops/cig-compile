@@ -1,0 +1,146 @@
+# Two ints and two floats go a way of their own through each comparison, and whoever knows which they are isn't asked again.
+pull order(a, b) {
+  if a == b { snuff 0 }
+  if a < b { snuff -1 }
+  if a > b { snuff 1 }
+  # Not a number is in no order, and the bytecode says so before this.
+  snuff 2
+}
+pull order_of(o, p) {
+  stick by_x = order(o.x, p.x)
+  if by_x != 0 { snuff by_x }
+  stick by_y = order(o.y, p.y)
+  if by_y == -1 { snuff by_y * 10 }
+  if by_y >= 1 { snuff by_y * 100 }
+  snuff by_y
+}
+# All against all. Of two that have no order the script hears that, and goes on.
+stick values = [0, 1, -1, 2, 1.0, 1.5, -0.0, 0.0, 2.0, 9007199254740993, 9007199254740992.0, "", "a", "b", null, true, false, [], [1], {x: 1}]
+pull tries(f, a, b) {
+  try { snuff f(a, b) } ashtray e { snuff e.message }
+}
+pull at_most(a, b) {
+  if a <= b { if a != b { snuff "less" }; snuff "same" }
+  if b <= a { snuff "more" }
+  snuff "none"
+}
+# What is compared is another thing between two questions, on one way or on both.
+pull changes(a, b, n) {
+  roll said = ""
+  if a < b { said = said + "<" } else { a = a + n }
+  if a == b { said = said + "=" } else { b = b * n }
+  if b > a { said = said + ">" }
+  if n == 2 { a = b }
+  if a == b { said = said + "!" }
+  snuff said
+}
+# The same value under two names, and two names that change places.
+pull places(a, b) {
+  stick c = a
+  if c > b { stick t = a; a = b; b = t }
+  if c == a { snuff [a, b, 1] }
+  if a < b { snuff [a, b, 2] }
+  snuff [a, b, 3]
+}
+# One that functions share is whatever it was given last.
+pull shared(a, b) {
+  roll n = a
+  pull more(by) { if by == "x" { n = by } else { n = n + by } }
+  roll said = []
+  if n < b { more(0.5) }
+  if n < b { said.push("<") }
+  if n == b { more("x") }
+  if n == b { said.push("=") } else { said.push(n) }
+  snuff said
+}
+# In a loop, where each turn brings others.
+pull least_and_most(xs) {
+  roll least = xs[0]
+  roll most = xs[0]
+  roll equal = 0
+  for x in xs {
+    if x == least { equal += 1 }
+    if x < least { least = x }
+    if x > most { most = x }
+    if x == x { equal += 1 }
+  }
+  snuff [least, most, equal]
+}
+pull sorted(xs) {
+  for i in 1..len(xs) {
+    roll k = i
+    while k > 0 {
+      if order(xs[k - 1], xs[k]) != 1 { k = 0 } else {
+        stick t = xs[k]
+        xs[k] = xs[k - 1]
+        xs[k - 1] = t
+        k -= 1
+      }
+    }
+  }
+  snuff xs
+}
+# What a small function gives is held against each of the numbers that it can be, and the others.
+pull side(x) { if x < 1 { snuff -1 } if x > 1 { snuff 1 } snuff 0 }
+pull told(xs) {
+  roll n = 0
+  for x in xs {
+    roll is = side(x)
+    if is == -1 { n += 1 }
+    if is != 0 { n += 10 }
+    if is < 0 { n += 100 }
+    if is <= 0 { n += 1000 }
+    if is > 0 { n += 10000 }
+    if is >= 1 { n += 100000 }
+    if is <= -1 or is > 1 { n += 1000000 }
+    if 0 < is and is < 2 { n += 10000000 }
+    while is >= 0 { is = is - 1; n += 3 }
+  }
+  snuff n
+}
+# One side is a float for sure. Who finds the other one to be one too meets those who don't.
+pull beside_a_float(a, one) {
+  roll n = 0
+  if a < 1.5 { n = 1 }
+  stick b = a
+  if a <= 1.5 { n += 10 }
+  if a == 2.0 { n += 100 }
+  if one + 1.0 > b { n += 1000 }
+  snuff [a, b, n]
+}
+# Out of a loop by its `break`, which is a step and a jump and nothing else. What the question in front of it said is known behind the loop too.
+pull broken_off(a, b) {
+  roll n = 0
+  while true {
+    if a == b { break }
+    n += 1
+    if n > 3 { break }
+    a += 1
+  }
+  if a < b { snuff [n, "below"] }
+  if a > b { snuff [n, "above"] }
+  snuff [n, "at"]
+}
+stick nan = 1e308 * 10.0 - 1e308 * 10.0
+for turn in 0..3 {
+  for a in values {
+    roll line = []
+    for b in values { line.push(tries(order, a, b)); line.push(tries(at_most, a, b)) }
+    exhale line
+  }
+  for n in [0, 1, 2, 0.5] {
+    for a in [1, 2.5, 3] { for b in [1, 2.5, 3.0] { exhale [changes(a, b, n), places(a, b), shared(a, b)] } }
+  }
+  exhale [tries(order, nan, nan), nan == nan, nan != nan]
+  exhale [tries(order, nan, 1), tries(order, 1.5, nan), tries(at_most, nan, nan), tries(at_most, 2, nan)]
+  for a in values { exhale tries(beside_a_float, a, 1.5) }
+  exhale [tries(broken_off, 1, 3), tries(broken_off, 1, 9), tries(broken_off, 5, 1), tries(broken_off, 0.5, 2.5), tries(broken_off, 0.5, 2), tries(broken_off, 1, 1.0), tries(broken_off, "a", "b")]
+  exhale [told([0, 1, 2]), told([0.5, 1.0, 1.5]), told([2]), told([1]), told([-1])]
+  exhale [least_and_most([3, 1, 2]), least_and_most([2.5, 1.5, 9.25]), least_and_most([2, 1.5, 3, 2.0]), least_and_most(["b", "a"])]
+  exhale [sorted([3, 1, 2, 1]), sorted([2.5, 1, 2, 0.5, 2.0]), sorted(["b", "a", "c", "a"])]
+  for k in 0..6 {
+    stick o = {x: k / 2, y: k * 0.5}
+    stick p = {x: 1, y: 1.0 * (k % 2)}
+    exhale [order_of(o, p), order_of(p, o), order_of(o, o)]
+  }
+}

@@ -1,0 +1,52 @@
+# Nearly every function that gathers something begins with `[]`, and many a time there is nothing to gather. The list has its memory
+# at once where the code can tell what would come.
+pull large_ones(xs, limit) {
+  stick out = []
+  for x in xs { if x > limit { out.push(x) } }
+  snuff out
+}
+pull mistakes(xs) {
+  roll s = 0
+  roll bad = []
+  for i in 0..xs.len() {
+    try { s += xs[i] * 2 } ashtray e { bad.push(i) }
+  }
+  snuff [s, bad]
+}
+# Whoever gets it puts something in, and nobody here knew what: the same kind, or another.
+pull nothing_yet() { snuff [] }
+pull for_numbers(n) {
+  stick out = []
+  for i in 0..n { out.push(i * 0.5) }
+  snuff out
+}
+pull for_bools(n) {
+  stick out = []
+  for i in 0..n { out.push(i % 2 == 0) }
+  snuff out
+}
+pull fills(l, v, n) {
+  for i in 0..n { l.push(v) }
+  snuff l
+}
+
+stick few = [1, 5, 3, 2]
+for turn in 0..40 {
+  stick out = large_ones(few, 7)
+  if out.len() > 0 { exhale "something: ${out}" }
+}
+exhale large_ones(few, 7), large_ones(few, 2), large_ones([0.5, 1.5], 9), large_ones([], 1), large_ones(["a", "b"], "a")
+exhale mistakes([1, 2, 3]), mistakes([1, null, 3]), mistakes([]), mistakes([0.5, 1.5])
+# Filled later, by a caller that has something of its own to put in.
+for v in [7, 0.25, true, "text", null, [1]] {
+  exhale fills(nothing_yet(), v, 3), fills(for_numbers(0), v, 2), fills(for_bools(0), v, 2), fills(large_ones(few, 7), v, 10)
+}
+stick kept = [large_ones(few, 7), for_numbers(0), for_bools(0), nothing_yet()]
+exhale kept, kept[0] == kept[1], kept[0] == [], kept[2].len(), for_numbers(0).pop(), for_bools(0).contains(true)
+for l in kept { l.push(1) }
+for l in kept { l.push(0.5) }
+exhale kept
+for l in kept { while l.len() > 0 { l.pop() } }
+exhale kept, kept.map(pack(l) => l.len())
+for i in 0..12 { kept[0].push(i); kept[1].push(i * 0.5); kept[2].push(i > 3); kept[3].push("${i}") }
+exhale kept

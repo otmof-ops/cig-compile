@@ -136,9 +136,21 @@ impl Walk<'_> {
             Some(Part::Holds { filters }) if self.only_a_list_walks(filters) => {
                 return self.asks_for_its_function(b, d);
             }
-            Some(Part::Makes { of, filters }) => return self.makes_for_a_walk(b, d, of, filters),
-            Some(Part::Gives { filters }) => return self.gives_a_walk(b, d, filters),
-            Some(Part::Made) => return self.ends_a_walk(b, d),
+            Some(Part::Makes {
+                of,
+                filters,
+                is_a_copy,
+            }) => {
+                let call = (!is_a_copy).then(|| self.whose_lists(pc));
+                let form = self.filled_as(call, filters);
+                return self.makes_for_a_walk(b, d, of, (form, filters));
+            }
+            Some(Part::Gives { filters, call }) => {
+                let form = self.filled_as(call, filters);
+                return self.gives_a_walk(b, d, (form, filters));
+            }
+            Some(Part::Made { filters }) => return self.ends_a_walk(b, d, Some(filters)),
+            Some(Part::Copied) => return self.ends_a_walk(b, d, None),
             Some(Part::Ends { behind }) => self.leaves_a_walk(b, pc, behind),
             Some(Part::Next { .. } | Part::Holds { .. }) | None => {}
         }
@@ -210,41 +222,8 @@ impl Walk<'_> {
                 }
                 None => self.by_the_runtime(b, d)?,
             },
-            Op::LTJ | Op::LEJ if self.are_floats(d)? => {
-                let of = |w: &Self, r: u32| match w.is(r) {
-                    Ok(Is::Number(tag)) => tag,
-                    _ => value::FLOAT,
-                };
-                let (p, q) = (of(self, d.a), of(self, d.b_u));
-                let x = self.get(b, pc, Of::Reg(d.a), p)?;
-                let y = self.get(b, pc, Of::Reg(d.b_u), q)?;
-                let (x, y) = (self.float(b, x)?, self.float(b, y)?);
-                let how = match d.op {
-                    Op::LEJ => FloatCC::LessThanOrEqual,
-                    _ => FloatCC::LessThan,
-                };
-                let holds = b.ins().fcmp(how, x, y);
-                let (yes, no) = (b.create_block(), b.create_block());
-                b.ins().brif(holds, yes, no);
-                // Two that are in order are no NaN.
-                b.switch_to_block(no);
-                let nan = b.ins().fcmp(FloatCC::Unordered, x, y);
-                self.leave_if(b, nan, pc, false);
-                let on = b.create_block();
-                b.ins().jump(on, &[]);
-                self.comes_to(b, next, on)?;
-                self.comes_to(b, target()?, yes)?;
-                self.filled = true;
-            }
             Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
-                let (x, y) = (Of::Reg(d.a), Of::Reg(d.b_u));
-                match self.compare(b, d, x, y)? {
-                    Some(yes) => match d.op {
-                        Op::NEJ => self.branch(b, yes, next, target()?)?,
-                        _ => self.branch(b, yes, target()?, next)?,
-                    },
-                    None => self.by_the_runtime(b, d)?,
-                }
+                self.compares_and_jumps(b, d, (next, target()?))?;
             }
             Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => {
                 let y = match d.op {
@@ -359,33 +338,7 @@ impl Walk<'_> {
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
             Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,
-            Op::ITERNEXT => {
-                let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
-                let n = self.as_one(b, pc, d.a + 2, value::INT)?;
-                let list = self.ask_list(b, list);
-                let more = b.ins().icmp(IntCC::UnsignedLessThan, n, list.len);
-                let (has, out) = (b.create_block(), b.create_block());
-                b.ins().brif(more, has, out);
-                self.comes_to(b, target()?, out)?;
-                b.switch_to_block(has);
-                let likely = self.g.leaves(pc);
-                let far = b.ins().imul_imm_s(n, value::SIZE as i64);
-                let at = b.ins().iadd(list.items, far);
-                // What a builtin hands its function is whatever it is: only in the function can
-                // the body leave where that isn't as expected.
-                let asked = match self.g.is_sealed(pc) {
-                    true => Kinds::ANY,
-                    false => likely,
-                };
-                let what = self.read(b, pc, at, asked, Holds::Nobody);
-                let n = b.ins().iadd_imm_s(n, 1);
-                let from = self.picture.regs[d.a as usize + 1].root();
-                let of = self.block_in(d.a + 1);
-                self.set(b, next, d.a + 2, What::Int(n), Kinds::INT);
-                self.set(b, next, d.a + 3, what, likely);
-                self.is_lent(d.a + 3, By::Item, from);
-                self.came_out_of(d.a + 3, of, By::Item);
-            }
+            Op::ITERNEXT => self.next_item(b, d)?,
             Op::INTERP | Op::INTERP_L if self.goes_behind(b, d)? => {}
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,

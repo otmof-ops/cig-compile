@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Lists of quotients of which all are whole, one in two, one in sixteen, or none, each built by pushes,
+# by a literal and by a function for each item. They are swapped, held against each other, sorted by
+# hand and by the runtime, copied and joined.
+pull pushed(a, b, c, n) { stick xs = []; for i in 0..n { xs.push((i * a + b) / c) }; snuff xs }
+pull mapped(a, b, c, n) { snuff range(0, n).map(pack(i) => (i * a + b) / c) }
+pull written(a, b, c) { snuff [b / c, (a + b) / c, (2 * a + b) / c, (3 * a + b) / c, (4 * a + b) / c, (5 * a + b) / c] }
+pull thousandths(a, b, n) { stick xs = []; for i in 0..n { xs.push((i * a + b) / 4096) }; snuff xs }
+
+pull sum(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+pull most(xs) { roll m = xs[0]; for x in xs { if x > m { m = x } }; snuff m }
+pull swaps(xs) { for i in 0..xs.len() - 1 { stick t = xs[i]; xs[i] = xs[i + 1]; xs[i + 1] = t }; snuff xs }
+pull turned(xs) {
+  roll i = 0
+  roll j = xs.len() - 1
+  while i < j { stick t = xs[i]; xs[i] = xs[j]; xs[j] = t; i += 1; j -= 1 }
+  snuff xs
+}
+pull thirds(xs) { for i in 0..xs.len() { xs[i] = xs[i] * 3 / 3 }; snuff xs }
+pull sorted(xs) {
+  for i in 1..xs.len() {
+    stick x = xs[i]
+    roll j = i - 1
+    while j >= 0 and xs[j] < x { xs[j + 1] = xs[j]; j -= 1 }
+    xs[j + 1] = x
+  }
+  snuff xs
+}
+pull copied(xs) { stick ys = []; for x in xs { ys.push(x * 2) }; snuff ys }
+pull above(xs, m) { snuff xs.filter(pack(x) => x > m) }
+pull pops(xs) { stick out = []; for i in 0..3 { stick x = xs.pop(); out.push(x); xs.push(x) }; snuff out }
+pull powers(n) { stick xs = []; for i in 0..n { xs.push(math.pow(i, 2) + math.pow(2, i)) }; snuff xs }
+
+pull all_of(xs, ys) {
+  exhale [xs, sum(xs), most(xs), copied(xs), above(xs, 2), pops(xs)]
+  exhale [swaps(xs), turned(xs), thirds(xs), sorted(xs)]
+  exhale [xs.sort(), xs + ys, xs.join(" "), xs == ys, sum(xs + ys)]
+}
+
+for kind in [[2, 0, 2], [1, 0, 2], [1, 0, 16], [2, 1, 2]] {
+  stick a = kind[0]
+  stick b = kind[1]
+  stick c = kind[2]
+  all_of(pushed(a, b, c, 20), pushed(a, b, c, 20))
+  all_of(mapped(a, b, c, 20), pushed(2, 1, 2, 20))
+  all_of(written(a, b, c), written(2, 1, 2))
+  all_of(thousandths(a * 2048, b, 20), pushed(a, b, c, 20))
+}
+all_of(powers(9), powers(9))
+exhale [math.pow(2, -1), math.pow(9, 2), math.pow(1.5, 2), math.pow(-3, 3)]

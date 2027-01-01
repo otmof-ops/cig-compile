@@ -89,6 +89,7 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         mut f,
         constants,
         ways,
+        words,
         ..
     } = folded;
     let mut from = vec![(NONE, ways.order[0]); f.values()];
@@ -197,6 +198,7 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         constants,
         ways,
         early,
+        words,
         taken,
         copies,
         chosen,

@@ -1,0 +1,13 @@
+# The two largest of a list of floats.
+pull best(xs) {
+  roll a = xs[0]
+  roll b = xs[1]
+  for x in xs { if x > a { b = a; a = x } else if x > b { b = x } }
+  snuff a - b
+}
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..40000 { s += best(xs) }
+exhale s

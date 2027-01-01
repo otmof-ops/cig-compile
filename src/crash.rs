@@ -66,7 +66,7 @@ pub fn install(words: Vec<String>) {
             .location()
             .map(|l| format!("{}:{}:{}", crate_relative(l.file()), l.line(), l.column()))
             .unwrap_or_else(|| "?".to_string());
-        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        let backtrace = cigscript::crash::backtrace();
         let _ = std::panic::catch_unwind(|| record(&message, &location, &backtrace));
     }));
 }
@@ -287,25 +287,27 @@ fn crate_relative(file: &str) -> String {
 }
 
 /// The frames a report keeps: this compiler's own code, by symbol and crate-relative place,
-/// never the hook, at most forty.
+/// never the hook, at most forty. A release may have folded all of it into a function of std that
+/// was given it to call. Where nothing else is left, the frame that names our code stands for it.
 fn own_frames(bt: &str) -> Vec<String> {
+    const OURS: [&str; 3] = ["cigcompile::", "cigarscript::", "cigscript::"];
     let lines: Vec<&str> = bt.lines().collect();
-    let mut out = Vec::new();
+    let (mut own, mut around) = (Vec::new(), Vec::new());
     for (i, raw) in lines.iter().enumerate() {
         let Some((n, symbol)) = raw.trim().split_once(": ") else {
             continue;
         };
-        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || symbol.contains("::crash::") {
             continue;
         }
         let bare = symbol.trim_start_matches('<');
-        if !(bare.starts_with("cigcompile::")
-            || bare.starts_with("cigarscript::")
-            || bare.starts_with("cigscript::"))
-            || bare.contains("::crash::")
-        {
+        let kept = if OURS.iter().any(|name| bare.starts_with(name)) {
+            &mut own
+        } else if OURS.iter().any(|name| symbol.contains(name)) {
+            &mut around
+        } else {
             continue;
-        }
+        };
         let symbol = match symbol.rfind("::h") {
             Some(k) if symbol.len() - k == 19 => &symbol[..k],
             _ => symbol,
@@ -315,14 +317,13 @@ fn own_frames(bt: &str) -> Vec<String> {
             .map(|l| l.trim())
             .and_then(|l| l.strip_prefix("at "))
             .map(crate_relative);
-        out.push(match at {
+        kept.push(match at {
             Some(a) => format!("{symbol} ({a})"),
             None => symbol.to_string(),
         });
-        if out.len() == 40 {
-            break;
-        }
     }
+    let mut out = if own.is_empty() { around } else { own };
+    out.truncate(40);
     out
 }
 
@@ -575,5 +576,16 @@ echo "ashtray: stub saved it" >&2"#,
             own_frames(bt),
             vec!["cigcompile::build::run (src/build.rs:30:9)".to_string()]
         );
+    }
+
+    #[test]
+    fn code_that_std_was_given_to_call_stands_for_itself() {
+        let std = "std::sys::backtrace::__rust_begin_short_backtrace::<cigcompile::run, i32>";
+        let bt =
+            format!("   0: std::panicking::begin_panic::<&str>\n   1: {std}\n   2: start_thread\n");
+        assert_eq!(own_frames(&bt), vec![std.to_string()]);
+        // Only where there is nothing nearer.
+        let bt = format!("   0: cigcompile::build::run\n   1: {std}\n");
+        assert_eq!(own_frames(&bt), vec!["cigcompile::build::run".to_string()]);
     }
 }
