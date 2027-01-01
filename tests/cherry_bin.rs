@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use cig_native::profile::{self, Profile, Seen};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::{Arch, Rule, Section, Tables};
 use cigscript::cig_bytecode as bc;
 use wait_timeout::ChildExt;
@@ -345,10 +345,22 @@ fn versions_are_this_builds_constants() {
         ("try", "1".to_string()),
         ("threads", "1".to_string()),
     ];
-    let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
+    let exe = env!("CARGO_BIN_EXE_cig-cherry");
+    let image = ("image", hash_of(exe));
     let want = want.into_iter().chain(made_by).chain([image]);
     let want: String = want.map(|(n, v)| format!("{n} {v}\n")).collect();
     assert_eq!(said, want);
+    // Whoever says which file they started, by its mark, is told that it's this one. Another
+    // file's mark is a launcher's, and the answer is the same as with none.
+    let mark = |file: &str| {
+        let mark = cigscript::burn::nativecache::Mark::of(std::path::Path::new(file));
+        mark.expect("a file").written()
+    };
+    let told = cherry(&["--versions", "--file", &mark(exe)], b"");
+    let started = want.replace(&format!("image {}\n", hash_of(exe)), "image started\n");
+    assert_eq!(String::from_utf8_lossy(answer(&told)), started);
+    let told = cherry(&["--versions", "--file", &mark(file!())], b"");
+    assert_eq!(String::from_utf8_lossy(answer(&told)), want);
     // Every machine it names is one `bodies` takes, and this machine is
     // among them where a section has a code for it.
     let arch = said.lines().find_map(|l| l.strip_prefix("arch ")).unwrap();
@@ -1569,7 +1581,8 @@ fn everywhere(op: bc::Op, number: TagSet) -> Option<Seen> {
         Op::GETINDEX | Op::SETINDEX => (TagSet::LIST, TagSet::INT),
         _ => return None,
     };
-    Some(Seen::Operands { left, right })
+    let lists = Lists::NONE;
+    Some(Seen::Operands { left, right, lists })
 }
 
 /// `before` and then `profile`'s bytes, and the count `--profile`
@@ -2000,14 +2013,19 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
     );
 }
 
-/// A body from a profile differs from the body with no profile only
-/// where the profile says what was there: a record of one function's sites
+/// A body from a profile differs from the body of a run that met nothing of
+/// note only where the profile says what was there: a record of one function's sites
 /// changes that function's code and that of whoever has it in place, and
 /// no other body's, unless all calls of it say already what it gets. Every
 /// body is entered where it was. A record of two kinds, or of a pair with no inline form, gives
 /// no guess and still says what to expect there. One of a field or a method
 /// says nothing of an instruction that reads neither, and a call's nothing
 /// at all: those change no byte.
+///
+/// That there were runs says something by itself. A list out of a JSON text is one of values in a
+/// program that's compiled with no profile. Where it was made by runs the list lies as its items do,
+/// and an instruction that no record names is one that none of them came to (decision 0057). So
+/// whoever looks into such a list has other code.
 #[test]
 fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
     let module = module_of(GUESSED);
@@ -2021,6 +2039,22 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
         let r = bodies(&input, host(), &["--rule", "every", "--profile", &count]);
         answer(&r).to_vec()
     };
+    // Runs that met nothing that says anything: a field's record, of an operation. `at` (3) looks
+    // into the list, and the top level has it in place.
+    let of_an_operation = |op: bc::Op| {
+        ints_everywhere(op).map(|_| Seen::Field {
+            shapes: vec![vec!["x".to_string()]],
+            more: false,
+        })
+    };
+    let ran_bytes = from(&profile_of(&module, |_| true, of_an_operation));
+    let ran_codes = body_codes(&Section::parse(&ran_bytes).expect("a section"));
+    assert_eq!(ran_codes.len(), plain_codes.len());
+    for (ours, theirs) in ran_codes.iter().zip(&plain_codes) {
+        let is_other = ours.2 != theirs.2;
+        assert_eq!((ours.0, &ours.1), (theirs.0, &theirs.1), "fn{}", ours.0);
+        assert_eq!(is_other, [0, 3].contains(&ours.0), "fn{}'s code", ours.0);
+    }
     // One function's record at a time: `add` (1), `scale` (2), `at` (3), of floats
     // where the script's own calls give ints. The top level has all three in place.
     // Every call there is gives the first two ints, so their bodies ask for those where
@@ -2029,8 +2063,8 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
     for only in 1u32..=3 {
         let bytes = from(&profile_of(&module, |f| f == only, floats_everywhere));
         let codes = body_codes(&Section::parse(&bytes).expect("a section"));
-        assert_eq!(codes.len(), plain_codes.len());
-        for (ours, theirs) in codes.iter().zip(&plain_codes) {
+        assert_eq!(codes.len(), ran_codes.len());
+        for (ours, theirs) in codes.iter().zip(&ran_codes) {
             assert_eq!(
                 (ours.0, &ours.1),
                 (theirs.0, &theirs.1),
@@ -2048,7 +2082,14 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
     // Records that give no guess, at the same instructions. What the operands were
     // is worth something all the same.
     let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
-    let sets = |left: TagSet, right: TagSet| Some(Seen::Operands { left, right });
+    const NO_LISTS: Lists = Lists::NONE;
+    let sets = |left: TagSet, right: TagSet| {
+        Some(Seen::Operands {
+            left,
+            right,
+            lists: NO_LISTS,
+        })
+    };
     let guessable = |op: bc::Op| ints_everywhere(op).is_some();
     type Says = Box<dyn Fn(bc::Op) -> Option<Seen>>;
     let either = int.join(float);
@@ -2058,18 +2099,9 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
     ] {
         let says = |op| guessable(op).then(|| sets(of, of)).flatten();
         let bytes = from(&profile_of(&module, |_| true, says));
-        assert_ne!(bytes, plain_bytes, "{what}");
+        assert_ne!(bytes, ran_bytes, "{what}");
     }
     let none: Vec<(&str, Says)> = vec![
-        (
-            "a field's record of an operation",
-            Box::new(move |op| {
-                guessable(op).then(|| Seen::Field {
-                    shapes: vec![vec!["x".to_string()]],
-                    more: false,
-                })
-            }),
-        ),
         (
             "a call's record",
             Box::new(move |op| {
@@ -2081,7 +2113,12 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
         ),
         (
             "a method's record of an operation",
-            Box::new(move |op| guessable(op).then_some(Seen::Method { receiver: int })),
+            Box::new(move |op| {
+                guessable(op).then_some(Seen::Method {
+                    receiver: int,
+                    lists: NO_LISTS,
+                })
+            }),
         ),
         (
             "records of the instructions that have no guess",
@@ -2098,7 +2135,7 @@ fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
             profile.functions.iter().any(|f| !f.sites.is_empty()),
             "{what}: the profile holds records"
         );
-        assert_eq!(from(&profile), plain_bytes, "{what}");
+        assert_eq!(from(&profile), ran_bytes, "{what}");
     }
 }
 
@@ -2214,7 +2251,15 @@ fn the_report_says_what_a_mark_took_and_where() {
     }
     let made = from(&marked);
     let said = report(&marked);
-    assert_eq!(said[0], plain[0], "the top level has no mark");
+    // It has `at` in place, which lost, and takes the list there for whatever comes. So its size
+    // is another one.
+    let but_its_size = |line: &str| {
+        let (name, rest) = line.split_once(" body ").expect("it has a body");
+        let more = rest.split_once(';').map(|(_, more)| more.to_string());
+        (name.to_string(), more)
+    };
+    let top = [&said[0], &plain[0]].map(|line| but_its_size(line));
+    assert_eq!(top[0], top[1], "the top level has no mark");
     let o = &made.report[1];
     assert_eq!(o.narrowed.len(), 1, "{o:?}");
     assert!(

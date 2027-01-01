@@ -61,6 +61,9 @@ pub(super) struct Folded {
     /// How many values that a block took are a variable's.
     #[allow(dead_code)] // asked by a test
     pub taken: usize,
+    /// How many floats go through a register for words.
+    #[allow(dead_code)] // asked by a test
+    pub words: usize,
     /// How many copies of a variable went.
     #[allow(dead_code)] // asked by a test
     pub copies: usize,
@@ -143,11 +146,13 @@ pub(super) fn folded_by_index(f: &Function) -> Folded {
 
 fn made(f: &Function, by_places: bool) -> Folded {
     let mut f = parted(f.clone());
+    let words = f.sends_words();
     let zero = match f.slots() {
         [] => None,
         _ => Some(f.begin_with(Op::Int(Type::I64, 0), Type::I64)),
     };
     let (mut folded, mut idle, turned) = known(f, zero);
+    folded.words = words;
     if by_places {
         by_index(&mut folded, &mut idle);
     }
@@ -203,6 +208,7 @@ fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
         f: this.f,
         ways: this.ways,
         early: 0,
+        words: 0,
         taken: 0,
         copies: 0,
         chosen: 0,
@@ -584,6 +590,7 @@ impl Folding {
                         CheckedOp::Add => x.overflowing_add(y),
                         CheckedOp::Sub => x.overflowing_sub(y),
                         CheckedOp::Mul => x.overflowing_mul(y),
+                        CheckedOp::Take => (x.wrapping_sub(y), x < y),
                     };
                     self.constants[v.index() + 1] = Some(Constant::Int(i64::from(over)));
                     own(n)
@@ -721,7 +728,7 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
-        let mut chosen = 0;
+        let (mut chosen, mut words) = (0, 0);
         let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
@@ -735,6 +742,7 @@ mod tests {
             copies += folded.copies;
             turned += folded.turned;
             chosen += folded.chosen;
+            words += folded.words;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -750,7 +758,7 @@ mod tests {
         }
         println!("{early} writes early, {copies} copies less, {parts} parts more");
         println!("{before} steps are {after}, {turned} loops ask at their end");
-        println!("{chosen} questions choose");
+        println!("{chosen} questions choose, {words} floats go as words");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
@@ -760,6 +768,7 @@ mod tests {
         assert!(copies > 100, "{copies}");
         assert!(turned > 40, "{turned}");
         assert!(chosen > 15, "{chosen}");
+        assert!(words > 100, "{words}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

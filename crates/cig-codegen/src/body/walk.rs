@@ -59,6 +59,7 @@ mod picture;
 pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
+mod sure;
 mod told;
 #[cfg(test)]
 mod tried;
@@ -75,18 +76,18 @@ use crate::auditor;
 use crate::few::Few;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
-use crate::reach::Kinds;
+use crate::reach::{Kinds, Lie};
 use crate::splice::Part;
 use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
-    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, Reg, Sum, Up, Way,
-    What, Whose,
+    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Form, Head, Holds,
+    Inside, Is, Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Over, Picture,
+    Reg, Sum, Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -105,13 +106,13 @@ const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
+const FRAME_HOW: i32 = cig_native::layout::FRAME_HOW as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
 const ROW_CODE: i32 = cig_native::layout::FUNCTION_CODE as i32;
 const ROW_ARITY: i32 = cig_native::layout::FUNCTION_ARITY as i32;
 const ROW_CONSTS: i32 = cig_native::layout::FUNCTION_CONSTS as i32;
-const REGS_END: i32 = cig_native::layout::CONTEXT_REGS_END as i32;
 const CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
 const SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
 const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
@@ -127,11 +128,14 @@ pub(super) struct Seen {
     /// The loops in which a number is taken for a float that may be an int, by their first pcs
     /// ([`Walk::takes_floats`]). Each has a second version ([`Walk::turns_again`]).
     bets: BTreeSet<u32>,
+    /// The loops over lists that mostly have floats ([`Walk::may_be_whole`]). They have one too, for
+    /// whoever meets a whole number there more than once.
+    wholes: BTreeSet<u32>,
 }
 
 impl Seen {
     pub(super) fn is_nothing(&self) -> bool {
-        self.left.is_empty() && self.bets.is_empty()
+        self.left.is_empty() && self.bets.is_empty() && self.wholes.is_empty()
     }
 }
 
@@ -171,6 +175,10 @@ pub(super) struct Given<'a> {
     pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+    /// What bodies have in common stays in its registers over a call, so that a body which
+    /// audits itself has something to ask there
+    /// ([`Backend::keeps_the_common`](crate::backend::Backend::keeps_the_common)).
+    pub(super) keeps_the_common: bool,
 }
 
 /// By register, where it's read by an instruction that has a record of it, with the kinds that
@@ -267,7 +275,7 @@ impl Given<'_> {
     fn leaves(&self, pc: u32) -> Kinds {
         match self.one.and_then(|one| one.part(pc)) {
             Some(Part::Next { func }) => return self.reach.parameter(func, 0),
-            Some(Part::Makes { .. } | Part::Made) => return Kinds::LIST,
+            Some(Part::Makes { .. } | Part::Made | Part::Copied) => return Kinds::LIST,
             _ => {}
         }
         let to = self.code.get(pc as usize).and_then(Option::as_ref);
@@ -299,8 +307,11 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered ([`called::entered_as`]).
-    at: Value,
+    /// The record of the call that the body runs, whoever made it.
+    record: Variable,
+    /// The block in which the body said last in the context that this record is the innermost,
+    /// with no function called there since ([`Walk::is_innermost`]).
+    said_in: Option<Block>,
     frame: Variable,
     steps: Variable,
     /// Where the site cells of the function are, and the table of functions.
@@ -327,6 +338,15 @@ struct Walk<'a> {
     function_sig: Sig,
     at_key_sig: Sig,
     room_sig: Sig,
+    /// Of [`cig_native::Helpers::item_of`].
+    item_sig: Sig,
+    /// Of [`cig_native::Helpers::new_flat`] and [`cig_native::Helpers::settles`].
+    flat_sig: Sig,
+    settles_sig: Sig,
+    append_sig: Sig,
+    put_over_sig: Sig,
+    /// Of [`cig_native::Helpers::made_plain`].
+    plain_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -362,6 +382,9 @@ struct Walk<'a> {
     /// that was read out of another by its place, and whether it's a byte for certain.
     /// [`NO_BYTE`] of one that takes more.
     letters: BTreeMap<usize, (Value, bool)>,
+    /// Of a number that says how many items a list has, however they lie: how many it has in the form
+    /// that was expected. That's all of them or none.
+    lengths: BTreeMap<usize, Value>,
     /// The variable that each value was read from. It has the value for as long as
     /// anybody can name that: a variable is written at the ends of the ways to the
     /// block that begins by reading it.
@@ -407,6 +430,9 @@ struct Walk<'a> {
     /// them are still to be walked through.
     again_heads: BTreeMap<u32, Head>,
     again: Vec<u32>,
+    /// How often a run has met a whole number in a loop over a list of floats, by the loop's first pc:
+    /// the first one is forgiven ([`Walk::comes_to`]).
+    met_wholes: BTreeMap<u32, Variable>,
     /// The head that is being made is one of those.
     is_general: bool,
     /// The second version that is being walked through, from its loop's first pc to its end, and
@@ -450,7 +476,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         b.def_var(var, v);
         var
     };
-    let ctx = kept(b, params[0]);
+    let [ctx, frame, steps, record] = called::in_common(b, params);
     let functions = cig_native::layout::CONTEXT_FUNCTIONS as i32;
     let rows = b.ins().load(ADDRESS, params[0], functions);
     let at = called::row(g.func, cig_native::layout::FUNCTION_SITES as i32);
@@ -458,7 +484,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let cells = b.ins().load(ADDRESS, rows, at);
     let cells = kept(b, cells);
     let rows_of = kept(b, rows);
-    let (frame, steps) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
     let mut sig = |takes: &[Type], gives: Type| b.import_signature(Signature::new(takes, &[gives]));
     let run_sig = sig(&[ADDRESS, types::I32, types::I32], types::I64);
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
@@ -466,17 +491,26 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let push_sig = sig(&[ADDRESS, types::I32, types::I32, types::I32], types::I32);
     let carry_sig = sig(&[ADDRESS, types::I64], types::I64);
     let made_sig = sig(&[ADDRESS, types::I32], types::I64);
+    let flat_sig = sig(&[ADDRESS, types::I32, types::I32], ADDRESS);
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
     let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
+    let put_over_sig = sig(&[ADDRESS, ADDRESS, types::I64, tag, bits], types::I64);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
+    let takes = [ADDRESS, ADDRESS, types::I64];
+    let item_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let takes = [ADDRESS, types::I32, types::I32, ADDRESS];
     let function_sig = b.import_signature(Signature::new(&takes, &[ADDRESS]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
+    let plain_sig = Signature::new(&[ADDRESS, ADDRESS, types::I32], &[ADDRESS]);
+    let plain_sig = b.import_signature(plain_sig);
+    let settles_sig = b.import_signature(Signature::new(&[ADDRESS, ADDRESS], &[]));
+    let append_sig = Signature::new(&[ADDRESS, ADDRESS, types::I32, bits], &[]);
+    let append_sig = b.import_signature(append_sig);
     let closure = b.declare_var(ADDRESS);
     // A method lies above the function's own registers, with what it is given.
     let methods = g
@@ -503,12 +537,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             *all = Kinds::ANY;
         }
     }
-    let at = called::entered_as(b, params[1]);
     let loops = plan::loop_spans(g.code);
     let mut w = Walk {
         g,
         ctx,
-        at,
+        record,
+        said_in: None,
         frame,
         steps,
         cells,
@@ -529,11 +563,19 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         function_sig,
         at_key_sig,
         room_sig,
+        item_sig,
+        flat_sig,
+        settles_sig,
+        append_sig,
+        put_over_sig,
+        plain_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
             maps: Vec::new(),
             lists: Vec::new(),
+            plain: Vec::new(),
+            walks: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
             keys: Vec::new(),
@@ -548,7 +590,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             most: None,
             ahead: 0,
             is_over: false,
-            called: false,
+            innermost: false,
         },
         from: 0,
         here: 0,
@@ -571,6 +613,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         texts: BTreeMap::new(),
         read: BTreeMap::new(),
         letters: BTreeMap::new(),
+        lengths: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
         answers: BTreeMap::new(),
@@ -590,6 +633,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         seen: Seen::default(),
         again_heads: BTreeMap::new(),
         again: Vec::new(),
+        met_wholes: BTreeMap::new(),
         is_general: false,
         turning: None,
         again_ways: BTreeMap::new(),
@@ -602,6 +646,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let made = w.whole_body(b, params, rows);
     seen.left.append(&mut w.seen.left);
     seen.bets.append(&mut w.seen.bets);
+    seen.wholes.append(&mut w.seen.wholes);
     made
 }
 
@@ -609,6 +654,7 @@ impl Walk<'_> {
     fn whole_body(&mut self, b: &mut Builder, params: &[Value], rows: Value) -> Made<()> {
         self.make_constants(b);
         self.begin_with_no_cell(b);
+        self.begin_with_no_whole_one(b);
         self.read_shapes(b)?;
         self.read_texts(b)?;
         // Whoever comes in may go past a question at once, to a block that wants steps brought.
@@ -751,6 +797,7 @@ fn written_by(g: &Given<'_>, d: &DecodedInstr, r: u32) -> Kinds {
 mod tests {
     use super::*;
     use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
+    use cig_native::tagset::Lists;
 
     /// Whoever reads a register next is looked up. It's the one that a look through the code
     /// finds, from each instruction on and for each register.
@@ -769,11 +816,13 @@ mod tests {
             let seen = match crate::guess::operand_registers(d) {
                 (None, None) if matches!(d.op, Op::CALLM | Op::CALLM_L) => Seen::Method {
                     receiver: kind(d.pc),
+                    lists: Lists::NONE,
                 },
                 (None, None) => return None,
                 _ => Seen::Operands {
                     left: kind(d.pc),
                     right: kind(d.pc / 2),
+                    lists: Lists::NONE,
                 },
             };
             Some(Site { pc: d.pc, seen })

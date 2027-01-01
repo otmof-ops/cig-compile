@@ -157,11 +157,11 @@ impl<'a> Records<'a> {
             };
             let sure = function.sites.iter().filter(|site| match &site.seen {
                 // The other operand is a constant where only one was looked at.
-                Seen::Operands { left, right } => {
+                Seen::Operands { left, right, .. } => {
                     let is_asked = at(site.pc).is_some_and(|d| operand_registers(&d).0.is_some());
                     is_asked && left.len() <= 1 && right.len() <= 1
                 }
-                Seen::Method { receiver } => {
+                Seen::Method { receiver, .. } => {
                     let is_method = |d: DecodedInstr| matches!(d.op, Op::CALLM | Op::CALLM_L);
                     at(site.pc).is_some_and(is_method) && is_one(receiver)
                 }
@@ -225,14 +225,14 @@ impl<'a> Records<'a> {
         let own = self.by_index.get(&func).into_iter();
         for site in own.flat_map(|f| &f.sites) {
             match &site.seen {
-                Seen::Operands { left, right } => {
+                Seen::Operands { left, right, .. } => {
                     sites.operands.entry(site.pc).or_insert((*left, *right));
                 }
                 // A field's, a call's and a method's record are no
                 // operand record: the pc gets no operand guess
                 // (decision 0010, section 2). They still say what was
                 // read there.
-                Seen::Method { receiver } => {
+                Seen::Method { receiver, .. } => {
                     sites.objects.entry(site.pc).or_insert(Some(*receiver));
                 }
                 Seen::Field { shapes, more } => {
@@ -663,6 +663,8 @@ pub(crate) fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) 
         | Op::LEK
         | Op::NEG => (Some(d.b_u), None),
         Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::SETINDEX => (Some(d.a), Some(d.b_u)),
+        // What a `for` goes over.
+        Op::ITERPREP => (Some(d.a), None),
         _ => (None, None),
     }
 }
@@ -731,13 +733,18 @@ pub(crate) struct Deny {
     pub(crate) within: Vec<(u32, u32)>,
     /// No guess is taken from the records of what the function calls.
     pub(crate) calls: bool,
+    /// No web is held but one of these, by their registers and definitions, if so. Where a
+    /// record is gone, what it said may have been why nobody held a register that it was of.
+    pub(crate) but: Option<BTreeSet<(u32, Vec<u32>)>>,
 }
 
 impl Deny {
     /// Whether `web` is one a build does not hold.
     pub(crate) fn takes(&self, web: &Web) -> bool {
+        let is_one = |of: &BTreeSet<_>| of.contains(&(web.reg, web.defs.clone()));
         web.across.iter().any(|pc| self.across.contains(pc))
             || self.within.iter().any(|(from, to)| web.is_in(*from, *to))
+            || !self.but.as_ref().is_none_or(is_one)
     }
 
     /// Whether the call `d` is one at which a build does not believe the
@@ -1297,7 +1304,9 @@ impl Reached {
 /// asked: what a profile's marks say of earlier builds' guesses
 /// ([`crate::marks`]). The webs are cut by the bytecode's flow alone
 /// and a web only ever goes, so a `deny` that takes more holds no web
-/// that one that takes less did not.
+/// that one that takes less did not. A mark takes records, too, and with
+/// fewer of those a web may look better than it is. So it names the ones
+/// that all of them allow ([`Deny::but`]).
 ///
 /// What a small function gives may rest on its own records
 /// ([`crate::calls`]). They are believed at every call `deny` does not take,
@@ -1473,6 +1482,7 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
 mod tests {
     use super::*;
     use cig_native::profile::{Bucket, Left, Site};
+    use cig_native::tagset::Lists;
 
     const INT: TagSet = TagSet::INT;
     const FLOAT: TagSet = TagSet::FLOAT;
@@ -1660,6 +1670,7 @@ mod tests {
             seen: Seen::Operands {
                 left: INT,
                 right: FLOAT,
+                lists: Lists::NONE,
             },
         };
         let p = profile(vec![
@@ -1683,7 +1694,7 @@ mod tests {
                     },
                     Site {
                         pc: 5,
-                        seen: Seen::Method { receiver: INT },
+                        seen: method(INT),
                     },
                 ],
             ),
@@ -1730,7 +1741,18 @@ mod tests {
     fn seen(pc: u32, left: TagSet, right: TagSet) -> Site {
         Site {
             pc,
-            seen: Seen::Operands { left, right },
+            seen: Seen::Operands {
+                left,
+                right,
+                lists: Lists::NONE,
+            },
+        }
+    }
+
+    fn method(receiver: TagSet) -> Seen {
+        Seen::Method {
+            receiver,
+            lists: Lists::NONE,
         }
     }
 
@@ -1741,9 +1763,7 @@ mod tests {
         let shapes = vec![vec!["name".to_string()]];
         let kinds = [
             seen(5, INT, INT).seen,
-            Seen::Method {
-                receiver: TagSet::MAP,
-            },
+            method(TagSet::MAP),
             Seen::Field {
                 shapes,
                 more: false,
@@ -1768,8 +1788,8 @@ mod tests {
             let shapes = shapes.iter().map(of).collect();
             (op, Seen::Field { shapes, more })
         };
-        let operands = |op: Op, left: TagSet, right: TagSet| (op, Seen::Operands { left, right });
-        let method = |receiver: TagSet| (Op::CALLM, Seen::Method { receiver });
+        let operands = |op: Op, left: TagSet, right: TagSet| (op, seen(0, left, right).seen);
+        let of_a_method = |receiver: TagSet| (Op::CALLM, method(receiver));
         let call = Seen::Call {
             callees: vec![1],
             more: false,
@@ -1782,9 +1802,9 @@ mod tests {
             (operands(Op::NEG, INT, NONE), true),
             (operands(Op::ADD, both(), INT), false),
             (operands(Op::ADD, INT, both()), false),
-            (method(TagSet::MAP), true),
-            (method(TagSet::MAP.join(TagSet::LIST)), false),
-            (method(NONE), false),
+            (of_a_method(TagSet::MAP), true),
+            (of_a_method(TagSet::MAP.join(TagSet::LIST)), false),
+            (of_a_method(NONE), false),
             (field(get, &[&["b", "name"]], false), true),
             (field(set, &[&["b", "name"]], false), true),
             // It gives null, or an error, and a write adds it: in every turn.
@@ -1796,7 +1816,7 @@ mod tests {
             ((Op::CALL, call), false),
             // A record that no run leaves at such an instruction.
             ((Op::MOV, seen(0, INT, INT).seen), false),
-            ((Op::ADD, Seen::Method { receiver: INT }), false),
+            ((Op::ADD, method(INT)), false),
             ((Op::ADD, field(get, &[&["name"]], false).1), false),
         ];
         for ((op, seen), is_sure) in each {
@@ -1951,6 +1971,39 @@ mod tests {
             // In the region of a closed point nothing is, whichever function it's of.
             let sites = sites.without(|pc| pc >= 5);
             assert_eq!((sites.is_sure(0), sites.is_sure(5)), (lost == 0, false));
+        }
+    }
+
+    /// `R2 = R0 + R1; R3 = R0 + 1; R4 = R1 + 1`: the first one saw a float in `R0` and the second one an
+    /// int, so nobody holds that. A guess that left at the third one is about `R1`, and takes the
+    /// first one's record along. What the second one saw is still not all that there was.
+    #[test]
+    fn a_record_that_a_mark_takes_lets_nobody_hold_a_register() {
+        let mut f = code_of(
+            5,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::ADDK, 3, 0, 0),
+                Instr::abc(Op::ADDK, 4, 1, 0),
+                Instr::abc(Op::ADD, 2, 2, 3),
+                Instr::abc(Op::ADD, 2, 2, 4),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Int(1)];
+        let flow = flow::flow(&f).expect("a flow");
+        let (_, code) = decode_table(&f.instrs).expect("code");
+        let of = [seen(0, FLOAT, INT), seen(1, INT, NONE), seen(2, INT, NONE)];
+        let p = profile(vec![function(0, of.to_vec())]);
+        let sites = Records::of(Some(&p)).sites(0);
+        for (left, held) in [(None, vec![1]), (Some(2), vec![])] {
+            let marks = Marks {
+                left: left.into_iter().collect(),
+                ..Marks::default()
+            };
+            let is = marks::narrowed(&f, &flow, &code, &sites, &marks, true).webs;
+            let is: Vec<u32> = is.iter().map(|web| web.reg).collect();
+            assert_eq!(is, held, "a guess that left at {left:?}");
         }
     }
 
@@ -2219,7 +2272,7 @@ mod tests {
         );
         let method = |receiver: TagSet| Site {
             pc: 1,
-            seen: Seen::Method { receiver },
+            seen: method(receiver),
         };
         assert_eq!(held(&f, vec![seen(0, INT, INT), method(INT)]).len(), 2);
         assert_eq!(

@@ -62,6 +62,20 @@ It's asked in front of the choice. `count += 1` takes a step from the budget, wh
 
 Each choice has a comparison of its own in the IR, as every question has that is asked where it's answered. The emitters leave the second one out: the flags are still those of the first, since nothing between them does more than move a word.
 
+### 4. The number is chosen, and not the sum
+
+Mostly one way adds a number to a variable, or takes one away, and the other leaves it as it is, or hands the same number on: `if b { count += 1 }`, which also takes a step from the budget. Then the answer chooses what is added, that number or none, and there's one sum for both ways. Where the number is one, the answer itself is the number.
+
+A variable that goes round in a loop makes the next turn wait for this one's sum and for the choice behind it. Every loop has such a variable: the steps that are left. The last loop of the sieve, `for b in is { if b { count += 1 } }`, written by hand, in cycles a turn on the core above:
+
+| | |
+|---|---:|
+| the sums are chosen | 3.8 |
+| the number is chosen for the steps | 3.1 |
+| and for the count as well | 2.9 |
+
+Where the number isn't one it takes an instruction more than a choice between two sums.
+
 ## What it gives
 
 Beside the same compiler without it, on the fast core, over five layouts of the stack and the heap:
@@ -83,10 +97,15 @@ The other 41 programs have no such question, or run it too seldom to show: 1.00.
 
 ## How it's held
 
-- **By hand** (`ir/held.rs`): thirty-one loops that ask about two words. A test holds which of them choose: those that ask for the order of two words, ints or floats, or for a byte that is zero, whose ways write one variable, several, two that change places, or one that a way of its own has just written; that take a step, or a sum that may run over; and two such questions one behind the other. And which don't: whether two are equal; an order with a constant, with what the turns before left, or of a word that was read before the loop; a place that one of the ways leaves as it is, also where two of them take turns; a way that reads, writes to memory, leaves, or does too much; a float that would be chosen.
-- **The random functions** ask such questions, one step in twenty: about two words or a byte, with an index that goes on, and either way writes up to three variables, asks something itself, or does whatever else there is. A test holds that at least 15 of them choose in 400 functions. Three tests held 40,000 functions to what the IR's interpreter says, and four hold three million before this ships.
+- **By hand** (`ir/held.rs`): forty-six loops that ask about two words. A test holds which of them choose, and in fifteen of them how many choices are left where sums need none: those that ask for the order of two words, ints or floats, or for a byte that is zero, whose ways write one variable, several, two that change places, or one that a way of its own has just written; that take a step, or a sum that may run over; and two such questions one behind the other. And which don't: whether two are equal; an order with a constant, with what the turns before left, or of a word that was read before the loop; a place that one of the ways leaves as it is, also where two of them take turns; a way that reads, writes to memory, leaves, or does too much; a float that would be chosen.
+- **The random functions** ask such questions, one step in twenty: about two words or a byte, with an index that goes on, and either way writes up to three variables, asks something itself, or does whatever else there is. Now and then one of the two does nothing, whichever answer leads to it. A test holds that at least 15 of them choose in 400 functions. Three tests held 40,000 functions to what the IR's interpreter says, and four hold three million before this ships.
 - **Two such questions in one loop** crashed the pass, and only a random function had them: the second one looked for the steps of a value that the first had made.
-- **Planted mistakes:** seventeen, and a test sees each. The two values change places; a variable that one way leaves alone gets what the other one writes, or keeps what it had; what a way has written itself is read as it was before; the seldom answer to a way's own question goes on like the other one; the old question is asked the other way round; a way may read, or write to memory; whether two are equal is a choice as well, or a word of a turn before, or a place that stays; a variable goes round without being worked out and counts for one that moves; the flags are taken to hold after something else has set them, for another question, or in a block that others come to; a circle that is entered in two places is forgotten.
+- **Four mistakes in choosing a number,** none of which a program had shown:
+  - A sum of an int and a constant may be one of 32 bits, and what it was made into adds 64. One in some 50,000 random functions had that, and 400 in the test didn't. The case by hand adds to a variable of 32 bits that has all of them set.
+  - `a + b`, which both `a` and `b` get, was taken for a sum to each of the two. Changed for `a`, it gave `b` the value of `a` where the answer was no. Nobody ran into it: it was seen in the code. The case gives both of them the sum of both.
+  - The pass did nothing for the loop that it was made for, while every test passed. The bytecode's compiler reads a variable where the turn begins, and not behind the question. And where the two ways meet the count has a variable of another name, so the way that leaves it alone writes it as well. The cases read it at any of these places now, and the test counts the choices that are left.
+  - Where the question reads an item by its index and the number is read again behind the choice, that took a register more than x86-64 has beside the ones of a loop's variables. Such a function was made the older way, as one that the walk has no form for. Two in 700,000 random functions said so, and the first loop by hand that was written for it. A value that has just been copied gives its register away now where the instruction has all the others. And nobody had heard of it: a function that the back end gives up says so in its line of a report now, and in the test suite it's an error, as it was where the generator itself refuses one.
+- **Planted mistakes:** twenty-five, and a test sees each. The two values change places; a variable that one way leaves alone gets what the other one writes, or keeps what it had; what a way has written itself is read as it was before; the seldom answer to a way's own question goes on like the other one; the old question is asked the other way round; a way may read, or write to memory; whether two are equal is a choice as well, or a word of a turn before, or a place that stays; a variable goes round without being worked out and counts for one that moves; the flags are taken to hold after something else has set them, for another question, or in a block that others come to; a circle that is entered in two places is forgotten. And of a number that is chosen: it goes by the wrong answer, or it was chosen for the other one; any constant counts for a one; what has been written since a variable was read is overlooked, or another way that leads there is; the two ways are taken to have read one variable; a sum that both ways get counts for each of the two; a sum of 32 bits adds 64.
 - **Random programs over tables** (`tests/differential/grids.rs`) have such questions as well, about items of two rows and about lists of true and false. One in three of them has a choice.
 - `tests/corpus/walk/a-question-that-only-chooses.cig`: heaps, sums, counts and pairs by script, with sums that run over on either way, numbers beside fractions, texts and nothing, what a loop remembers, two lists that are merged, and budgets that end in the middle.
 

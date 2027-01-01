@@ -85,6 +85,10 @@ impl Backend for Flint {
         }
     }
 
+    fn keeps_the_common(&self) -> bool {
+        true
+    }
+
     fn compile(&self, f: &Function) -> Result<Made, String> {
         debug_assert_eq!(f.check(), Ok(()));
         self.made(f, true)
@@ -97,6 +101,11 @@ impl Backend for Flint {
     /// before registers were shared: slower code in the loops that shared,
     /// and right.
     fn compile_to_keep(&self, f: &Function) -> Result<Made, String> {
+        #[cfg(all(test, target_os = "linux"))]
+        if GIVES_ONE_UP.with(|gives| gives.get() == Some(f.signature.is_a_body)) {
+            GIVES_ONE_UP.set(None);
+            return Err("an instruction has every register".to_string());
+        }
         match self.compile(f) {
             Err(refused) if loops::is_together(&refused) => {
                 let mut made = self.made(f, false)?;
@@ -123,6 +132,23 @@ impl Flint {
 pub(crate) fn runs_below(f: &Function) -> usize {
     emit::made(f, true).expect("code");
     emit::tests::BELOW.get()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// The next function that is made to be kept is given up, if it's one of these: a body, or not.
+    static GIVES_ONE_UP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `f` with the first body given up that is made in it, as one is in which some instruction finds no
+/// register.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_one_given_up<T>(f: impl FnOnce() -> T) -> T {
+    GIVES_ONE_UP.set(Some(true));
+    let out = f();
+    let is_left = GIVES_ONE_UP.replace(None).is_some();
+    assert!(!is_left, "no body was made at all");
+    out
 }
 
 /// `f` with a defect planted in how a loop's registers are shared: variables

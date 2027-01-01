@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 use cig_codegen::{bodies_from, built_from, Built, HeldValue, Mode};
 use cig_native::profile::{Bucket, Function, Left, Profile, Seen, Site};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::{value, Arch, Rule};
 use cigscript::cig_bytecode as bc;
 
@@ -217,6 +217,21 @@ fn a_tag(rng: &mut Rng) -> TagSet {
     TagSet::of(tag).expect("a tag")
 }
 
+/// How the lists of a site lay that saw these on its left: one way as a rule, or two, or nothing is
+/// said.
+fn how_they_lay(rng: &mut Rng, left: TagSet) -> Lists {
+    let all = [Lists::VALUES, Lists::INTS, Lists::FLOATS, Lists::BOOLS];
+    let mut lists = Lists::NONE;
+    let n = match left.has(value::LIST) {
+        true => [0, 1, 1, 1, 2][rng.below(5)],
+        false => 0,
+    };
+    for _ in 0..n {
+        lists = lists.join(all[rng.below(all.len())]);
+    }
+    lists
+}
+
 /// A random profile of `module` with no mark: most operand sites have
 /// a record, most of one tag a side.
 fn recorded(module: &bc::Module, rng: &mut Rng) -> Profile {
@@ -242,9 +257,10 @@ fn recorded(module: &bc::Module, rng: &mut Rng) -> Profile {
             if two && rng.chance(8) {
                 right = right.join(a_tag(rng));
             }
+            let lists = how_they_lay(rng, left);
             record.sites.push(Site {
                 pc,
-                seen: Seen::Operands { left, right },
+                seen: Seen::Operands { left, right, lists },
             });
         }
         profile.functions.push(record);
@@ -299,11 +315,12 @@ fn grown(profile: &Profile, module: &bc::Module, ways: &[Vec<u32>], rng: &mut Rn
             _ => {
                 let count = record.sites.len();
                 if let Some(site) = record.sites.get_mut(rng.below(count)) {
-                    if let Seen::Operands { left, right } = &mut site.seen {
+                    if let Seen::Operands { left, right, lists } = &mut site.seen {
                         match right.is_empty() || rng.chance(50) {
                             true => *left = left.join(a_tag(rng)),
                             false => *right = right.join(a_tag(rng)),
                         }
+                        *lists = lists.join(how_they_lay(rng, *left));
                     }
                 }
             }
@@ -510,9 +527,12 @@ fn any_record_at_any_instruction_makes_a_body() {
         for (index, f) in (0u32..).zip(&functions) {
             let mut record = Function::new(index, Bucket::Reached);
             for pc in starts(f) {
+                let of = a_tag(rng);
+                let lists = how_they_lay(rng, of);
                 let seen = match rng.below(5) {
                     0 => Seen::Method {
-                        receiver: a_tag(rng),
+                        receiver: of,
+                        lists,
                     },
                     1 => Seen::Field {
                         shapes: vec![vec!["x".to_string()]; 1 + rng.below(2)],
@@ -523,8 +543,9 @@ fn any_record_at_any_instruction_makes_a_body() {
                         more: rng.chance(50),
                     },
                     _ => Seen::Operands {
-                        left: a_tag(rng),
+                        left: of,
                         right: a_tag(rng),
+                        lists,
                     },
                 };
                 record.sites.push(Site { pc, seen });

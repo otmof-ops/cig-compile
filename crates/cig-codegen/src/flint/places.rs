@@ -7,7 +7,8 @@
 //! register times eight at most to an address, so what is made ahead is twice the index: one
 //! instruction, where a move, a shift and a sum were three. Each read says the rest
 //! ([`Op::LoadBy`]). Of two lists that are read at one index nothing more is made for the
-//! second.
+//! second. A number that lies in its list as such (cig-script's decision 0050) takes eight bytes,
+//! and there the index says it all.
 //!
 //! **Only where nobody writes an item:** in the innermost loop that the read is in, or in the
 //! whole function if it's in none. A word that was written a moment ago costs the next read of
@@ -23,7 +24,8 @@ use super::fold::Folded;
 use super::ways::Ways;
 use crate::ir::{value, Function, IntImmOp, IntOp, Op, Said, Step, Type, Value};
 
-/// How long an item is, and by what an address multiplies.
+/// How long an item is, and by what an address multiplies. An item that's a number is as long as
+/// that.
 const ITEM: i64 = 16;
 const TIMES: i64 = 8;
 
@@ -50,18 +52,22 @@ impl Places<'_> {
         }
     }
 
-    fn is_items(&self, v: Value) -> bool {
-        matches!(self.made_by(v), Some(Op::IntImmOp(IntImmOp::Mul, _, ITEM)))
+    /// The number of items that `v` is so many bytes of, and how long each is.
+    fn items(&self, v: Value) -> Option<(Value, i64)> {
+        match self.made_by(v) {
+            Some(Op::IntImmOp(IntImmOp::Mul, n, size @ (ITEM | TIMES))) => Some((*n, *size)),
+            _ => None,
+        }
     }
 
-    /// The address that `at` is so many items behind of, and their number times [`ITEM`].
+    /// The address that `at` is so many items behind of, and how many bytes they are.
     fn sum(&self, at: Value) -> Option<(Value, Value)> {
         let Some(Op::IntOp(IntOp::Add, x, y)) = self.made_by(at) else {
             return None;
         };
-        match (self.is_items(*x), self.is_items(*y)) {
-            (_, true) => Some((*x, *y)),
-            (true, _) => Some((*y, *x)),
+        match (self.items(*x), self.items(*y)) {
+            (_, Some(_)) => Some((*x, *y)),
+            (Some(_), _) => Some((*y, *x)),
             _ => None,
         }
     }
@@ -69,6 +75,9 @@ impl Places<'_> {
     /// The address and the index that `at` is the sum of, if it's an item's.
     fn parts(&mut self, at: Value) -> Option<(Value, Value)> {
         let (base, items) = self.sum(at)?;
+        if let Some((index, TIMES)) = self.items(items) {
+            return Some((base, index));
+        }
         let twice = &mut self.twice[items.index()];
         let index = *twice.get_or_insert_with(|| {
             self.values += 1;
@@ -108,7 +117,9 @@ pub(super) fn by_index(folded: &mut Folded, idle: &mut Vec<bool>) {
     let mut has_items = false;
     for (at, (step, makes)) in f.steps().enumerate() {
         makes.for_each(|v| from[v as usize] = at as u32);
-        has_items |= matches!(step, Step::Op(Op::IntImmOp(IntImmOp::Mul, _, ITEM)));
+        let is =
+            |step: &Step| matches!(step, Step::Op(Op::IntImmOp(IntImmOp::Mul, _, ITEM | TIMES)));
+        has_items |= is(step);
     }
     if !has_items {
         return;

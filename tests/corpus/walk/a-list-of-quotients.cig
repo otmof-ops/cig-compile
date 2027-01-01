@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A quotient by a thousand or more is a float, but for a whole one now and then. Lists of such numbers
+# that are only reckoned with lie as floats, until a whole one comes. Here all of them are whole, one
+# in two is, one in sixteen, one at the end, or none, and each list is built by pushes, by a literal,
+# and by a function for each item.
+pull pushed(a, b, n) { stick xs = []; for i in 0..n { xs.push((i * a + b) / 1024) }; snuff xs }
+pull mapped(a, b, n) { snuff range(0, n).map(pack(i) => (i * a + b) / 1024) }
+pull written(a, b) {
+  snuff [b / 1024, (a + b) / 1024, (2 * a + b) / 1024, (3 * a + b) / 1024, (4 * a + b) / 1024, (5 * a + b) / 1024, (6 * a + b) / 1024]
+}
+pull ends_whole(n) { stick xs = pushed(64, 32, n); xs.push(n * 1024 / 1024); snuff xs }
+
+pull sum(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i] }; snuff s }
+pull walk(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+pull from_the_end(xs) { roll s = 0; for i in 1..xs.len() + 1 { s = s * 2 - xs[0 - i] }; snuff s }
+pull dot(xs, ys) { roll s = 0; for i in 0..xs.len() { s += xs[i] * ys[i] }; snuff s }
+pull shift(xs, by) { for i in 0..xs.len() { xs[i] += by }; snuff xs }
+pull add(xs, ys) { for i in 0..xs.len() { xs[i] = xs[i] * 2 - ys[i] }; snuff xs }
+pull pops(xs) {
+  roll s = 0
+  for i in 0..xs.len() { stick x = xs.pop(); s += x; xs.push(x + 1) }
+  snuff s
+}
+pull total(rows) {
+  roll s = 0.0
+  for i in 0..rows.len() { for j in 0..rows.len() { s += rows[i][j] * rows[j][i] } }
+  snuff s
+}
+
+pull all_of(xs, ys) {
+  exhale [xs, xs.len(), sum(xs), walk(xs), from_the_end(xs), dot(xs, ys)]
+  exhale [shift(xs, 3), shift(xs, -2.5), add(xs, ys), pops(xs), xs.len()]
+  exhale [xs.sort(), xs + ys, xs.join(" "), xs.reverse(), xs.slice(1, 3), sum(xs + ys), sum(ys.sort())]
+}
+
+for kind in [[1024, 0], [512, 0], [64, 0], [64, 32]] {
+  stick a = kind[0]
+  stick b = kind[1]
+  all_of(pushed(a, b, 20), pushed(a, b, 20))
+  all_of(mapped(a, b, 20), pushed(64, 32, 20))
+  all_of(written(a, b), written(64, 32))
+  exhale total([pushed(a, b, 9), pushed(64, 32, 9), mapped(a, b, 9), pushed(64, 32, 9), ends_whole(8), pushed(a, b, 9)])
+}
+all_of(ends_whole(20), pushed(64, 32, 21))
+all_of(pushed(64, 32, 21), ends_whole(20))
+all_of([], pushed(64, 32, 3))
+all_of(pushed(1024, 0, 1), pushed(1, 0, 1))
