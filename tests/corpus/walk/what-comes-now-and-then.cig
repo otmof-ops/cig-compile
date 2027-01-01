@@ -55,4 +55,13 @@ pull of_a_function(n) {
   }
   snuff s
 }
-exhale of_a_field(40000), of_a_list(12000), of_a_map(30000), of_a_function(30000)
+# A length: of a text or a list, and now and then of a map. That's not what a guess was wrong about, but the
+# function around has to say it all the same, or the next build leaves there again.
+stick kinds = ["ab", [1, 2, 3], "c", [4], "de", [5, 6], "f", {a: 1, b: 2}]
+pull how_long(x) { snuff x.len() }
+pull of_a_length(n) {
+  roll s = 0
+  for i in 0..n { s += how_long(kinds[i % 8]) }
+  snuff s
+}
+exhale of_a_field(40000), of_a_list(12000), of_a_map(30000), of_a_function(30000), of_a_length(40000)

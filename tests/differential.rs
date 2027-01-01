@@ -23,7 +23,9 @@
 //! `every-frame`, the same with every register kept in the frame;
 //! `every-checked`, that with each type the compiler proved held to the
 //! register's real value; `loops`, what the plain one has, for an audit;
-//! `none`, entries alone) and holds each to the
+//! `held-late` and `held-early`, `every` with whoever is lent something
+//! holding it as late as it may, and as early, for a heap that fences
+//! what is freed; `none`, entries alone) and holds each to the
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
@@ -92,6 +94,10 @@
 //! everything left out is the stage b program again and is not made;
 //! the scripts with a build that left something out and kept something
 //! have a floor (`some`).
+//! `part` is the recorded profile without a third of its sites, as if no
+//! run had come to those instructions ([`profiled::of_a_part`]). There a
+//! build goes by what the text says, or by nothing, and everywhere else by
+//! what the runs met. The two meet in every script.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -269,6 +275,8 @@ mod trees;
 mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
+#[path = "differential/walkers.rs"]
+mod walkers;
 #[path = "differential/wrapped.rs"]
 mod wrapped;
 use serde::Deserialize;
@@ -687,6 +695,9 @@ struct Profiled {
     some_left: usize,
     some_mixed: usize,
     some_builds: usize,
+    /// The scripts whose build from a profile without a third of its sites
+    /// (`DIFF_PROFILE=part`) is not the recorded profile's.
+    of_a_part: usize,
 }
 
 impl Profiled {
@@ -694,6 +705,7 @@ impl Profiled {
         self.some_left += later.some_left;
         self.some_mixed += later.some_mixed;
         self.some_builds += later.some_builds;
+        self.of_a_part += later.of_a_part;
         self.marks += later.marks;
         self.marked_builds += later.marked_builds;
         self.marked += later.marked;
@@ -1167,6 +1179,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose functions walk a list with one that they're handed ([`walkers`]):
+    // DIFF_WALKERS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_WALKERS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::WalkersRandom(seed.wrapping_add(k)));
         }
     }
     // Random programs whose objects have functions that hold them ([`rings`]):
@@ -1694,6 +1716,19 @@ fn suite() {
             );
         }
     }
+    if from_profiles.contains(&profiled::Side::Part) {
+        println!(
+            "  from a profile without a third of its sites: {} scripts whose build is not the recorded profile's",
+            tally.profiled.of_a_part
+        );
+        // One script at the least, so that a side that leaves nothing out does not pass for a run.
+        if profiles_floored && tally.profiled_own.of_a_part == 0 {
+            tally.failed.push(
+                "no script of the suite's own had a build changed by what its profile is without (DIFF_PROFILE=part)"
+                    .to_string(),
+            );
+        }
+    }
     if from_profiles.contains(&profiled::Side::Marks) {
         println!(
             "  from a profile with marks: {} marks in all, {} builds, and {} scripts whose build is not the recorded profile's",
@@ -1942,6 +1977,8 @@ enum Job {
     GainingRandom(u64),
     /// `DIFF_RINGS_RANDOM`'s program of this seed.
     RingsRandom(u64),
+    /// `DIFF_WALKERS_RANDOM`'s program of this seed.
+    WalkersRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -2105,6 +2142,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = rings::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::WalkersRandom(seed) => {
+            let family = (
+                "program of walks of its own",
+                walkers::random_case as MakeCase,
+            );
+            let stmts = walkers::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::OutlivesRandom(seed) => {
             let family = (
                 "program of values that stay",
@@ -2138,6 +2183,20 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
 /// The case of a random program: its seed and its statements.
 type MakeCase = fn(u64, &[String]) -> Case;
 
+/// How many steps a random program has. Nobody knows of one whether it ends, and one whose loops make
+/// longer what they go over ends in hours. With the ten million steps that any script has, such a
+/// one was still running on the tree-walker when its three minutes were over, and the job had
+/// half an hour less for the others.
+const RANDOM_STEPS: &str = "1000000";
+
+/// The case that `case_of` makes of a program, with [`RANDOM_STEPS`].
+fn random_program(case_of: MakeCase, seed: u64, stmts: &[String]) -> Case {
+    let mut case = case_of(seed, stmts);
+    let steps = case.env.entry("CIG_MAX_STEPS".to_string());
+    steps.or_insert_with(|| RANDOM_STEPS.to_string());
+    case
+}
+
 /// One random program, `stmts`, of a family (what the log calls it, and how
 /// a program of it is a case, which names it too). One that differs is
 /// shrunk to the fewest statements that still differ.
@@ -2150,7 +2209,7 @@ fn run_random(
     (what, case_of): (&str, MakeCase),
     tally: &mut Tally,
 ) {
-    let case = case_of(seed, &stmts);
+    let case = random_program(case_of, seed, &stmts);
     if !case.script.contains(filter) {
         return;
     }
@@ -3134,6 +3193,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         _ => !nested::is_one(case),
     };
     if swept {
+        // What the interpreter says at each budget. It's the same for every way.
+        let reference = RefCell::new(BTreeMap::new());
         // A stage a program is the tree-walker, and so is a warmed run of a
         // script the lowering does not take: neither has a sweep.
         for (stage, other) in ways
@@ -3141,7 +3202,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .filter(|(stage, way)| *stage != "a" && (!matches!(way, Way::Warmed { .. }) || lowered))
         {
             the_step_budget_stops_on_the_same_line(
-                tools, case, stage, other, &lay_out, &env, tally,
+                tools, case, stage, other, &reference, &lay_out, &env, tally,
             );
         }
     }
@@ -3263,11 +3324,13 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             ),
             "every-frame" => ("every-frame", "c (every body on the frame)"),
             "every-checked" => ("every-checked", "c (every body checked)"),
+            "held-late" => ("every-held-late", "c (every body, held late)"),
+            "held-early" => ("every-held-early", "c (every body, held early)"),
             "none" => ("none", "c (no body)"),
             other => {
                 panic!(
                     "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
-                     every-checked, loops or none"
+                     every-checked, held-late, held-early, loops or none"
                 )
             }
         })
@@ -3568,6 +3631,10 @@ fn the_builds_from_a_profile(
         let lying;
         let (from, section) = match side {
             profiled::Side::Seen => (&seen, truthful(&mut from_seen)?),
+            profiled::Side::Part => {
+                lying = profiled::of_a_part(&seen, profiled::seed_of(&case.script));
+                (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
+            }
             _ => {
                 lying = profiled::lying(&seen, &parsed);
                 (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
@@ -3583,6 +3650,9 @@ fn the_builds_from_a_profile(
                 counts.in_place_by_plan = calls(cig_native::Rule::Loops);
                 counts.with_calls = usize::from(counts.in_place > 0);
                 counts.with_calls_by_plan = usize::from(counts.in_place_by_plan > 0);
+            }
+            profiled::Side::Part => {
+                counts.of_a_part += usize::from(section != truthful(&mut from_seen)?);
             }
             _ => counts.lied += changed,
         }
@@ -3604,12 +3674,15 @@ fn the_builds_from_a_profile(
 /// it when the total is at most 100 steps (or with DIFF_BUDGETS=all);
 /// past that the first 50, fifty more spread over the rest, and the last
 /// 10. DIFF_BUDGETS=0 leaves the sweep out; DIFF_BUDGETS=only runs the
-/// sweep alone, without the modes.
+/// sweep alone, without the modes. `reference` has what the interpreter said
+/// at the budgets that were asked for so far.
+#[allow(clippy::too_many_arguments)]
 fn the_step_budget_stops_on_the_same_line(
     tools: &Tools,
     case: &Case,
     stage: &str,
     other: &Way,
+    reference: &RefCell<BTreeMap<u64, Outcome>>,
     lay_out: &dyn Fn(),
     env: &dyn Fn(&mut Command),
     tally: &mut Tally,
@@ -3661,13 +3734,24 @@ fn the_step_budget_stops_on_the_same_line(
             None => run(&mut c),
         }
     };
+    let interpreted = |max: u64| -> Outcome {
+        let known = reference.borrow().get(&max).cloned();
+        known.unwrap_or_else(|| {
+            let said = side(false, max);
+            // There may be a hundred of them: a long one is asked for again.
+            if said.stdout.len() < 1 << 18 {
+                reference.borrow_mut().insert(max, said.clone());
+            }
+            said
+        })
+    };
     // As in the modes: a program has shown its check's warnings when it
     // was compiled, a warmed run says them as the reference does.
     let warned_at_build = matches!(other, Way::Program(_));
     let stopped = |o: &Outcome| o.stderr.contains("E515");
     // The run's total: the least budget the reference does not stop at.
     let mut hi = 64u64;
-    while stopped(&side(false, hi)) {
+    while stopped(&interpreted(hi)) {
         hi *= 4;
         if hi > 1 << 22 {
             tally
@@ -3679,7 +3763,7 @@ fn the_step_budget_stops_on_the_same_line(
     let mut lo = 0u64;
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
-        if stopped(&side(false, mid)) {
+        if stopped(&interpreted(mid)) {
             lo = mid;
         } else {
             hi = mid;
@@ -3693,7 +3777,7 @@ fn the_step_budget_stops_on_the_same_line(
         .collect();
     let mut differ = None;
     for &max in &budgets {
-        let a = side(false, max);
+        let a = interpreted(max);
         let b = side(true, max);
         if canon(std::slice::from_ref(&a), warned_at_build, false)
             != canon(std::slice::from_ref(&b), false, false)
@@ -3775,7 +3859,12 @@ fn shrink(
         let mut candidate = stmts.clone();
         candidate.remove(k);
         let mut t = tally.beside();
-        run_case(tools, src, &case_of(seed, &candidate), &mut t);
+        run_case(
+            tools,
+            src,
+            &random_program(case_of, seed, &candidate),
+            &mut t,
+        );
         if !t.failed.is_empty() {
             stmts = candidate;
         }
@@ -4805,7 +4894,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_WALKERS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4832,6 +4921,7 @@ fn generated(case: &Case) -> bool {
         "outlives-random/",
         "gaining-random/",
         "rings-random/",
+        "walkers-random/",
         "keyed-random/",
         "sought-random/",
         "looped-random/",

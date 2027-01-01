@@ -80,13 +80,13 @@ use crate::splice::Part;
 use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
     tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, Reg, Sum, Up, Way,
-    What, Whose,
+    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, ReadOut, Reg, Sum,
+    Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -105,13 +105,13 @@ const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
+const FRAME_HOW: i32 = cig_native::layout::FRAME_HOW as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
 const ROW_CODE: i32 = cig_native::layout::FUNCTION_CODE as i32;
 const ROW_ARITY: i32 = cig_native::layout::FUNCTION_ARITY as i32;
 const ROW_CONSTS: i32 = cig_native::layout::FUNCTION_CONSTS as i32;
-const REGS_END: i32 = cig_native::layout::CONTEXT_REGS_END as i32;
 const CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
 const SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
 const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
@@ -171,6 +171,13 @@ pub(super) struct Given<'a> {
     pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+    /// What [`Walk::was_reached_by`], [`Walk::may_hang_on`] and [`Walk::hangs_on`] say, in a build
+    /// in which they don't look ([`Mode::HeldLate`], [`Mode::HeldEarly`]).
+    pub(super) holds_early: Option<bool>,
+    /// What bodies have in common stays in its registers over a call, so that a body which
+    /// audits itself has something to ask there
+    /// ([`Backend::keeps_the_common`](crate::backend::Backend::keeps_the_common)).
+    pub(super) keeps_the_common: bool,
 }
 
 /// By register, where it's read by an instruction that has a record of it, with the kinds that
@@ -299,8 +306,11 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered ([`called::entered_as`]).
-    at: Value,
+    /// The record of the call that the body runs, whoever made it.
+    record: Variable,
+    /// The block in which the body said last in the context that this record is the innermost,
+    /// with no function called there since ([`Walk::is_innermost`]).
+    said_in: Option<Block>,
     frame: Variable,
     steps: Variable,
     /// Where the site cells of the function are, and the table of functions.
@@ -371,9 +381,6 @@ struct Walk<'a> {
     /// The answers of `m.has(k)`, by their numbers: the map, the key and the place that was
     /// asked about ([`Keyed`]).
     answers: BTreeMap<usize, (Value, Value, Value)>,
-    /// By its payload, what each value was read out of: which list or map, and by which
-    /// field or as an item.
-    out_of: BTreeMap<usize, (Value, By)>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
     /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
@@ -450,7 +457,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         b.def_var(var, v);
         var
     };
-    let ctx = kept(b, params[0]);
+    let [ctx, frame, steps, record] = called::in_common(b, params);
     let functions = cig_native::layout::CONTEXT_FUNCTIONS as i32;
     let rows = b.ins().load(ADDRESS, params[0], functions);
     let at = called::row(g.func, cig_native::layout::FUNCTION_SITES as i32);
@@ -458,7 +465,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let cells = b.ins().load(ADDRESS, rows, at);
     let cells = kept(b, cells);
     let rows_of = kept(b, rows);
-    let (frame, steps) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
     let mut sig = |takes: &[Type], gives: Type| b.import_signature(Signature::new(takes, &[gives]));
     let run_sig = sig(&[ADDRESS, types::I32, types::I32], types::I64);
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
@@ -503,12 +509,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             *all = Kinds::ANY;
         }
     }
-    let at = called::entered_as(b, params[1]);
     let loops = plan::loop_spans(g.code);
     let mut w = Walk {
         g,
         ctx,
-        at,
+        record,
+        said_in: None,
         frame,
         steps,
         cells,
@@ -538,6 +544,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
+            read_out: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
             unheld: Vec::new(),
@@ -548,7 +555,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             most: None,
             ahead: 0,
             is_over: false,
-            called: false,
+            innermost: false,
         },
         from: 0,
         here: 0,
@@ -574,7 +581,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
         answers: BTreeMap::new(),
-        out_of: BTreeMap::new(),
         made: BTreeSet::new(),
         keys_of: Vec::new(),
         known_keys: BTreeMap::new(),

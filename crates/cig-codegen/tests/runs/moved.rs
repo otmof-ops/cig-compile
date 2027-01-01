@@ -295,6 +295,55 @@ fn what_was_lent_from_inside_of_it_stays() {
     }
 }
 
+/// `row = l[i]; inside = row.v; keep.w; if rare { keep.w = row; snuff keep.w }; l[i] = 8; snuff inside[0]`.
+/// On the way that is seldom taken `row` was read out of `keep` as well. On the other one `inside` hangs on
+/// what goes from `l`, and has its holder by then. So the body goes on to its end, whichever of the two
+/// ways the code has first.
+#[test]
+fn what_was_lent_from_inside_stays_whatever_another_way_has_read() {
+    let rare = [
+        Instr::abc(Op::SETFIELD, 4, 1, 6),
+        Instr::abc(Op::GETFIELD, 8, 4, 1),
+        Instr::abc(Op::RET, 8, 0, 0),
+    ];
+    let usual = [
+        Instr::abc(Op::SETINDEX, 0, 1, 2),
+        Instr::abc(Op::GETINDEX, 8, 7, 3),
+        Instr::abc(Op::RET, 8, 0, 0),
+    ];
+    for mode in MODES {
+        for (test, first, other, end) in [(Op::TESTN, rare, usual, 9), (Op::TEST, usual, rare, 6)] {
+            let mut code = vec![
+                Instr::abc(Op::GETINDEX, 6, 0, 1),
+                Instr::abc(Op::GETFIELD, 7, 6, 0),
+                Instr::abc(Op::GETFIELD, 8, 4, 1),
+                Instr::asbx(test, 5, 3),
+            ];
+            code.extend(first);
+            code.extend(other);
+            let mut f = function(9, 6, code);
+            f.constants = ["v", "w"].map(|s| Constant::Str(s.into())).to_vec();
+            let (code, rows) = load(&module(f), Rule::Every, mode);
+            // (Nobody else has the list, or the body wouldn't have to hold it in time.)
+            let row = record(&[("v", list_of(ints(&[5])))]);
+            let keep = record(&[("w", Value::Null)]);
+            let mut sites = vec![found(shape_of(&keep), 0); 256];
+            sites[1] = found(shape_of(&row), 0);
+            let mut frame = vec![list_of(vec![row])];
+            frame.extend([0, 8, 0].map(Value::Int));
+            frame.extend([keep, Value::bool(false)]);
+            frame.resize(9, Value::Null);
+            let mut host = Recording {
+                sites,
+                ..Recording::default()
+            };
+            let (is, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            let gave = (is, frame[8].repr());
+            assert_eq!(gave, (Stop::At(end), "5".into()), "{mode:?} {test:?}");
+        }
+    }
+}
+
 /// The picture knows 256 items at the most, and forgets the first one for the next. `l[1] = 0; x = l[0]`,
 /// 250 items of `m`, `l[1] = x`, six more, `l[0] = y`: where the second half comes nobody knows any more
 /// that `l[0]` is what `x` waits for. So it's counted in front of that, and the old value goes like any

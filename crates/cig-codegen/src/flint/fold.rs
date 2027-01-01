@@ -584,6 +584,7 @@ impl Folding {
                         CheckedOp::Add => x.overflowing_add(y),
                         CheckedOp::Sub => x.overflowing_sub(y),
                         CheckedOp::Mul => x.overflowing_mul(y),
+                        CheckedOp::Take => (x.wrapping_sub(y), x < y),
                     };
                     self.constants[v.index() + 1] = Some(Constant::Int(i64::from(over)));
                     own(n)
