@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
+  decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
+  a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was
+  started, by its length and times, and where that's the one that answers it says `image started`
+  and reads nothing. The first run of a script on a machine waited for that hash, while `cig` took
+  the same one beside it.
 - **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
   In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
   hangs on the tree alone. If the next function was made just when cig looked for what holds nothing
