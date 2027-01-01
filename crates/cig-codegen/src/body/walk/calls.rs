@@ -49,10 +49,7 @@ impl Walk<'_> {
             Some(of) => {
                 let rows = b.use_var(self.rows);
                 let at = called::row(of.func, ROW_CODE).ok_or(called::TOO_HIGH)?;
-                let body = b.ins().load(ADDRESS, rows, at);
-                let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
-                only_if(b, is_open, runtimes);
-                body
+                b.ins().load(ADDRESS, rows, at)
             }
             None => {
                 let (tag, held) = self.look(b, d.a)?;
@@ -277,9 +274,9 @@ impl Walk<'_> {
         let is_ours = b.ins().icmp_imm_s(IntCC::Equal, takes, signature);
         only_if(b, is_ours, miss);
         // This call takes a place under the limits, and its own calls the rest.
-        let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+        let own = b.use_var(self.record);
         let end = b.ins().load(ADDRESS, ctx, called::CTX_TOP_END);
-        let room = b.ins().isub(end, top);
+        let room = b.ins().isub(end, own);
         let records = b.ins().ushr_imm_u(room, i64::from(FRAME.trailing_zeros()));
         let left = b.ins().iadd_imm_s(records, -2);
         let fits = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, left, 0);
@@ -392,7 +389,8 @@ impl Walk<'_> {
     }
 
     /// The body of the function whose block is at `held`, called with so many
-    /// arguments: to `other` where there is none that can be entered.
+    /// arguments, or code that refuses the call where there is none to be entered: to
+    /// `other` where it's no function of the program, or takes another number of them.
     fn body_of(&mut self, b: &mut Builder, held: Value, arguments: u32, other: Block) -> Value {
         let rows = b.use_var(self.rows);
         let row = b.ins().load(ADDRESS, held, block::ROW as i32);
@@ -406,10 +404,7 @@ impl Walk<'_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, arity, i64::from(arguments));
         only_if(b, takes, other);
-        let body = b.ins().load(ADDRESS, row, ROW_CODE);
-        let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
-        only_if(b, is_open, other);
-        body
+        b.ins().load(ADDRESS, row, ROW_CODE)
     }
 
     /// Into the body at `body`, with the `call` that is prepared. The code goes on behind
@@ -431,11 +426,10 @@ impl Walk<'_> {
             0 => left,
             n => b.ins().iadd_imm_s(left, n),
         };
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
+        let own = b.use_var(self.record);
         if deep != 0 {
             // A record for each call in place around it, as for a call.
-            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-            let last = b.ins().iadd_imm_s(top, deep * FRAME);
+            let last = b.ins().iadd_imm_s(own, deep * FRAME);
             let end = b.ins().load(ADDRESS, ctx, called::CTX_TOP_END);
             let fits = b.ins().icmp(IntCC::UnsignedLessThan, last, end);
             only_if(b, fits, runtimes);
@@ -444,14 +438,10 @@ impl Walk<'_> {
                     .ins()
                     .iconst(types::I32, i64::from((NEW | IN_PLACE | pc) as i32));
                 let at = n * FRAME as i32;
-                b.ins().store(marks, top, at + FRAME_MARKS);
-                b.ins().store(left, top, at + FRAME_ENTERED);
+                b.ins().store(marks, own, at + FRAME_MARKS);
+                b.ins().store(left, own, at + FRAME_ENTERED);
             }
-            b.ins().store(last, ctx, called::CTX_TOP);
         }
-        let frame = b.use_var(self.frame);
-        let first = i64::from(Self::slot(call.below + 1));
-        let r0 = b.ins().iadd_imm_s(frame, first);
         let (mut tags, mut words) = (Vec::new(), Vec::new());
         for of in call.args.iter().take(ARGUMENTS) {
             let (tag, bits) = self.parts(b, of.what);
@@ -459,9 +449,20 @@ impl Walk<'_> {
             words.push(bits);
         }
         let how = called::how(b, self.g.at(pc).pc, &tags);
-        let sig = b.import_signature(called::body_signature(words.len()));
-        let args = [&[ctx, how, r0][..], &words].concat();
-        let gave = b.ins().call_indirect(sig, body, &args);
+        let goes = called::Goes {
+            body,
+            is_called: how,
+            words: &words,
+            registers: i64::from(Self::slot(call.below + 1)),
+            records: deep + 1,
+            // Those of what is still to come in the block.
+            steps: self.picture.ahead,
+        };
+        let common = [self.ctx, self.frame, self.steps, self.record];
+        let lent = self.lends_in_common(b, common, (goes.registers, goes.records));
+        let gave = goes.into(b, common);
+        (self.said_in, self.picture.innermost) = (None, false);
+        self.has_all_in_common(b, lent, &gave);
         let (given, word) = (gave[0], gave[1]);
 
         // One comparison says that it has returned, and with what is expected. The second
@@ -492,7 +493,7 @@ impl Walk<'_> {
             Some(tag) => What::of(tag, narrowed(b, tag, word)),
             None => What::Any(called::tag_of_result(b, given), word),
         };
-        self.has_returned(b, d, (first, deep), call);
+        self.has_returned(b, d, call);
         self.gives_what_it_has(b, d, what, likely);
         // The ways here bring other values.
         let kept = match (what, expected) {
@@ -522,7 +523,7 @@ impl Walk<'_> {
             b.switch_to_block(other);
             self.picture = was.clone();
             let what = What::Any(called::tag_of_result(b, given), word);
-            self.has_returned(b, d, (first, deep), call);
+            self.has_returned(b, d, call);
             self.gives_what_it_has(b, d, what, Kinds::ANY);
             self.is_back(b, d);
             self.guessed_wrong(b, next);
@@ -536,17 +537,17 @@ impl Walk<'_> {
         b.switch_to_block(begun);
         self.picture = was.clone();
         self.lets_go_of(b, &call.args);
-        let stop = self.helper(b, CARRY, self.carry_sig, &[given]);
+        let there = (deep + 1, self.picture.ahead);
+        called::stopped_at(b, [self.ctx, self.steps, self.record], there);
+        let stop = self.asks_on(b, CARRY, self.carry_sig, &[given])[0];
         // The stop is one of the call's function then.
         self.says_where(b, pc);
         let out = |w: &mut Self, b: &mut Builder| {
-            let ctx = b.use_var(w.ctx);
-            let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-            b.def_var(w.frame, frame);
             w.is_whole_behind(b, d, call);
             w.picture = was.clone();
         };
         let gives = |w: &mut Self, b: &mut Builder| {
+            w.is_outside(b, pc);
             w.no_more_above(d, call);
             w.takes_the_result(b, d, (kept, expected), &done);
         };
@@ -555,7 +556,6 @@ impl Walk<'_> {
         // Nothing was done, and the runtime makes the call. What it reads lies in its
         // register.
         b.switch_to_block(refused);
-        self.leaves_records(b, deep);
         b.ins().jump(runtimes, &[]);
         b.switch_to_block(runtimes);
         self.picture = was.clone();
@@ -566,6 +566,7 @@ impl Walk<'_> {
         self.give(b, pc, &lent);
         // The runtime put the result in its register, and all others have what they had.
         let gives = |w: &mut Self, b: &mut Builder| {
+            w.is_outside(b, pc);
             w.picture = w.whole_behind(d, &was);
             w.took_back(&lent);
             w.no_more_above(d, call);
@@ -586,7 +587,6 @@ impl Walk<'_> {
         if let Some(ran) = ran {
             b.set_cold_block(ran);
             b.switch_to_block(ran);
-            self.is_outside(b, pc);
             gives(self, b);
             b.ins().jump(on, &[]);
         }
@@ -602,27 +602,9 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The function that was called has returned: the frame and the steps are where the
-    /// context says, and what the call held goes, with the function itself where that lies
-    /// above this one's registers.
-    fn has_returned(
-        &mut self,
-        b: &mut Builder,
-        d: &DecodedInstr,
-        (first, deep): (i64, i64),
-        call: &Calling,
-    ) {
-        self.leaves_records(b, deep);
-        let ctx = b.use_var(self.ctx);
-        let theirs = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        let frame = b.ins().iadd_imm_s(theirs, -first);
-        b.def_var(self.frame, frame);
-        let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
-        let left = match self.picture.ahead {
-            0 => left,
-            ahead => b.ins().iadd_imm_s(left, -ahead),
-        };
-        b.def_var(self.steps, left);
+    /// The function that was called has returned: what the call held goes, with the function
+    /// itself where that lies above this one's registers.
+    fn has_returned(&mut self, b: &mut Builder, d: &DecodedInstr, call: &Calling) {
         self.lets_go_of(b, &call.args);
         if call.below != d.a && self.picture.regs[call.below as usize].owns {
             let often = self.is_made(call.below);
@@ -828,19 +810,10 @@ impl Walk<'_> {
         }
     }
 
-    /// The records of `deep` calls in place are taken away.
-    fn leaves_records(&mut self, b: &mut Builder, deep: i64) {
-        if deep != 0 {
-            let ctx = b.use_var(self.ctx);
-            let last = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-            let own = b.ins().iadd_imm_s(last, -deep * FRAME);
-            b.ins().store(own, ctx, called::CTX_TOP);
-        }
-    }
-
-    /// Behind a call: the steps of what is still to come were taken.
+    /// Behind a call: the steps of what is still to come were taken. (A function that returned
+    /// has left the context as it found it, but for the steps. Behind the runtime it says
+    /// where the body is, and whoever comes from there has put that right.)
     fn is_back(&mut self, b: &mut Builder, d: &DecodedInstr) {
-        self.is_outside(b, d.pc);
         self.still_has_steps(b, d.pc + d.width);
     }
 
@@ -906,14 +879,6 @@ impl Walk<'_> {
         only_if(b, is, runtimes);
         let held = b.ins().load(types::I64, at, PAYLOAD);
         let body = self.body_of(b, held, args.len() as u32, runtimes);
-        // The body looks whether there is room for its registers. These are
-        // written before that.
-        let (frame, ctx) = (b.use_var(self.frame), b.use_var(self.ctx));
-        let behind = i64::from(Self::slot(above + 1 + args.len() as u32));
-        let end = b.ins().iadd_imm_s(frame, behind);
-        let regs_end = b.ins().load(ADDRESS, ctx, REGS_END);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
-        only_if(b, fits, runtimes);
         let others = (1..).zip(&call.args).skip(ARGUMENTS);
         let others = others.map(|(n, of)| (n, of.what));
         for (n, what) in std::iter::once((0, What::Block(value::FUNC, held))).chain(others) {

@@ -199,12 +199,19 @@ fn what_was_read_out_of_the_list_stays_when_it_moves() {
     }
 }
 
-/// Where the program says how often right behind the literal, its list has the room at once.
-/// So many that nobody should take memory for them ahead of the question are no such case.
+/// Where the program says how often right behind the literal, or in front of it, its list has the
+/// room at once. So many that nobody should take memory for them ahead of the question are no such
+/// case.
 #[test]
 fn a_literal_has_room_for_as_many_as_it_is_to_be() {
     let ret = Instr::abc(Op::RET, 2, 0, 0);
-    for mode in MODES {
+    let orders = [true, false].into_iter();
+    for (mode, before) in orders.flat_map(|before| MODES.map(|mode| (mode, before))) {
+        let of = |list: u8, n: i16| {
+            let (made, count) = (listof(2, list), number(3, n));
+            let two = if before { [count, made] } else { [made, count] };
+            of([&two[..], &[callm(2), ret]].concat(), &[&[0], &[0, 1]])
+        };
         for (list, n, room) in [
             (0, 4, 4),
             (1, 3, 6),
@@ -213,10 +220,7 @@ fn a_literal_has_room_for_as_many_as_it_is_to_be() {
             (1, 1024, 2),
             (0, 1, 1),
         ] {
-            let m = of(
-                vec![listof(2, list), number(3, n), callm(2), ret],
-                &[&[0], &[0, 1]],
-            );
+            let m = of(list, n);
             let (frame, _, asked) = run(&m, mode, (&Value::Int(1), Value::Int(2)), None);
             assert!(asked.is_empty(), "{mode:?} {n}");
             let had = ROOMS.with_borrow(Clone::clone);
@@ -229,8 +233,62 @@ fn a_literal_has_room_for_as_many_as_it_is_to_be() {
         }
         // For none, and for less, it's what the literal has.
         for n in [0, -3] {
-            let m = of(vec![listof(2, 0), number(3, n), callm(2), ret], &[&[0]]);
             let gives = Some((1, Some((2, list_of(vec![])))));
+            run(&of(0, n), mode, (&Value::Int(1), Value::Int(2)), gives);
+            assert_eq!(ROOMS.with_borrow(Clone::clone), [1], "{mode:?} {n}");
+        }
+    }
+}
+
+/// `for i in FROM..n { l = [x].repeat(i) }; return l`: how often is known when the list is made,
+/// and it has the room for that. For none, for less and for too many it has room for one, and what
+/// comes of it is `repeat`'s own. With two items it has room for those.
+#[test]
+fn a_literal_has_room_for_as_many_as_a_number_says() {
+    let ret = Instr::abc(Op::RET, 2, 0, 0);
+    let orders = [true, false].into_iter();
+    for (mode, before) in orders.flat_map(|before| MODES.map(|mode| (mode, before))) {
+        for (list, from, to, rooms) in [
+            (0, 1, 5, vec![1, 2, 3, 4]),
+            (0, 31, 35, vec![31, 32, 33, 34]),
+            (0, 1023, 1026, vec![1023, 1024, 1]),
+            (1, 2, 4, vec![2, 2]),
+        ] {
+            let (made, count) = (listof(2, list), copy(3, 7));
+            let two = if before { [count, made] } else { [made, count] };
+            let head = [
+                number(4, from),
+                number(5, to),
+                number(6, 1),
+                Instr::asbx(Op::FORPREP, 4, 4),
+            ];
+            let tail = [callm(2), Instr::asbx(Op::FORLOOP, 4, -4), ret];
+            let m = of([&head[..], &two, &tail].concat(), &[&[0], &[0, 1]]);
+            let said = format!("{mode:?} {list} {from}..{to}, before: {before}");
+            let (frame, stop, asked) = run(&m, mode, (&Value::Int(1), Value::Int(2)), None);
+            assert_eq!((stop, asked.len()), (Stop::At(8), 0), "{said}");
+            assert_eq!(ROOMS.with_borrow(Clone::clone), rooms, "{said}");
+            let Value::List(last) = &frame[2] else {
+                panic!("a list");
+            };
+            let items = if list == 0 { 1 } else { 2 };
+            assert_eq!(last.borrow().len(), items * (to - 1) as usize, "{said}");
+        }
+        // None at all, and less.
+        for n in [0, -3] {
+            let code = vec![
+                number(4, n),
+                number(5, n + 1),
+                number(6, 1),
+                Instr::asbx(Op::FORPREP, 4, 4),
+                copy(3, 7),
+                listof(2, 0),
+                callm(2),
+                Instr::asbx(Op::FORLOOP, 4, -4),
+                ret,
+            ];
+            let gives = Some((1, Some((2, list_of(vec![])))));
+            let m = of(code, &[&[0]]);
             run(&m, mode, (&Value::Int(1), Value::Int(2)), gives);
             assert_eq!(ROOMS.with_borrow(Clone::clone), [1], "{mode:?} {n}");
         }

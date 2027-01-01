@@ -34,7 +34,8 @@ use super::random::{self, arena, called, Random};
 use super::types::{F64, I32, I64, I8};
 use super::{
     Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
-    Signature, Step, Type, Value, ADDRESS,
+    Signature, Step, Type, Value, Variable, ADDRESS, COMMON, COMMON_CONTEXT, COMMON_FRAME,
+    COMMON_RECORD, COMMON_STEPS,
 };
 use crate::backend::{self, Backend, Made};
 use crate::cranelift::Cranelift;
@@ -333,7 +334,8 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
     for unit in units {
         starts.push(made.len());
         made.extend(guard.clone());
-        for (n, f) in [&wrapper(&unit[0].signature)]
+        // A body is gone into by the system's convention here, as the runtime does it.
+        for (n, f) in [&wrapper(&unit[0].signature.by_the_system())]
             .into_iter()
             .chain(unit)
             .enumerate()
@@ -430,7 +432,8 @@ impl Alone {
 }
 
 /// What the interpreter says one call of a unit leaves, or `None` where it
-/// takes too long. The memory has the arena and the arguments in it.
+/// takes too long. The memory has the arena and the arguments in it. Of what a
+/// body gives back, its own words: the rest is for another body.
 fn said(unit: &[Function], memory: &Memory) -> Result<Option<Left>, String> {
     let mut world = Said {
         unit,
@@ -445,7 +448,10 @@ fn said(unit: &[Function], memory: &Memory) -> Result<Option<Left>, String> {
     match world.call(Callee::Unit(0), &args) {
         Err(_) if world.long => Ok(None),
         Err(what) => Err(what),
-        Ok(returned) => Ok(Some(Left::of(returned, &world.arena, world.called))),
+        Ok(mut returned) => {
+            returned.truncate(unit[0].signature.by_the_system().returns.len());
+            Ok(Some(Left::of(returned, &world.arena, world.called)))
+        }
     }
 }
 
@@ -453,9 +459,10 @@ fn said(unit: &[Function], memory: &Memory) -> Result<Option<Left>, String> {
 fn fill(memory: &mut Memory, signature: &Signature, random: &mut Random) {
     let at = memory.arena.as_ptr() as u64;
     for (n, word) in memory.arena.iter_mut().enumerate() {
-        let floats = arena::FLOATS.contains(&(8 * n as i32));
-        *word = match n < 8 {
-            true => addresses()[n],
+        let on = 8 * n as i32;
+        let floats = arena::FLOATS.contains(&on);
+        *word = match arena::CALLED.contains(&on) {
+            true => addresses()[(on - arena::CALLED.start) as usize / 8],
             false => random.bits(if floats { Type::F64 } else { I64 }),
         };
     }
@@ -472,6 +479,8 @@ struct Seen {
     calls: usize,
     /// Calls that took more steps than they were given, and are not looked at.
     long: usize,
+    /// How many of the calls were of a body.
+    bodies: usize,
 }
 
 /// Hold `back_end` to the interpreter over `units` units from number `from`:
@@ -519,8 +528,10 @@ fn hold_these(
                 CALLED.with(|called| called.borrow_mut().clear());
                 let given = [memory.given.as_ptr() as u64];
                 let status = native.code.call(at, &mut Context::new(0, 0), &given);
-                let returned = memory.returned[..signature.returns.len()].to_vec();
+                let gives = signature.by_the_system().returns.len();
+                let returned = memory.returned[..gives].to_vec();
                 let did = Left::of(returned, &memory.arena, CALLED.with(|c| c.borrow().clone()));
+                seen.bodies += usize::from(signature.is_a_body);
                 if status.map(|(status, _)| status) != Some(0) || said != did {
                     return Err(format!(
                         "unit {number}, call {call}, {status:?}:\n said {said:x?}\n did  {did:x?}"
@@ -635,6 +646,7 @@ static FAULTS: &[Fault] = &[
     op!("a constant", _, Op::Int(ty, n) => if *ty == I64 { *n = i64::from(*n as i32) }),
     // whether a result is one
     op!("checked add and sub", _, Op::Checked(op, ..) => swap(op, &[(CheckedOp::Add, CheckedOp::Sub)])),
+    op!("too few for an overflow", _, Op::Checked(op, ..) => swap(op, &[(CheckedOp::Take, CheckedOp::Sub)])),
     Fault(
         "a carry for an overflow of a sum",
         Plant::Clif(|data| over(data, Opcode::SaddOverflow, Opcode::UaddOverflow)),
@@ -903,7 +915,7 @@ fn a_large_frame_touches_every_page() {
     let mut b = Builder::new(Signature {
         params: vec![I64],
         returns: vec![I64],
-        keeps_registers: false,
+        ..Signature::default()
     });
     let first = b.create_block();
     let given = b.take_params(first)[0];
@@ -965,7 +977,7 @@ fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
         let mut b = Builder::new(Signature {
             params: vec![I64],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let given = b.take_params(first)[0];
@@ -1030,7 +1042,7 @@ fn by_hand() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; params],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -1381,7 +1393,7 @@ fn by_hand() -> Vec<Vec<Function>> {
     let mut caller = Builder::new(Signature {
         params: vec![I64; 3],
         returns: vec![I64],
-        keeps_registers: false,
+        ..Signature::default()
     });
     {
         let b = &mut caller;
@@ -1415,9 +1427,388 @@ fn by_hand() -> Vec<Vec<Function>> {
     all.extend(only_writes());
     all.extend(entered_twice());
     all.extend(only_chooses());
+    all.extend(bodies());
+    all.extend(given_away());
+    all.extend(steps_at_the_end());
+    all.extend(takes_all());
     all.extend(turned());
     all.extend(short_lives());
     all
+}
+
+/// Loops whose variables have as many registers as a loop may give them, with a choice in each turn
+/// that takes all the others. Its question reads an item by its index, and a value that one of its
+/// two sides has is read again behind it.
+fn takes_all() -> Vec<Vec<Function>> {
+    const INTS: i32 = arena::INTS.start;
+    let mut all = Vec::new();
+    for n in 0..8 {
+        let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let [left, sum, at, other] = [(); 4].map(|()| b.declare_var(I64));
+        let [turn, yes, no, on, end] = [(); 5].map(|()| b.create_block());
+        let few = b.ins().iconst(I64, 7);
+        b.def_var(left, few);
+        b.def_var(sum, params[1]);
+        b.def_var(at, params[2]);
+        b.def_var(other, params[1]);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let (was, t) = (b.use_var(sum), b.use_var(left));
+        let by = b.ins().imul_imm_s(t, 1_000_003);
+        let i = b.use_var(at);
+        let next = b.ins().iadd_imm_s(i, 3);
+        b.def_var(at, next);
+        let few = b.ins().iconst(I64, 7);
+        let i = b.ins().band(i, few);
+        let far = b.ins().imul_imm_s(i, 16);
+        let item = b.ins().iadd(params[0], far);
+        let [x, y] = [INTS, INTS + 8].map(|on| b.ins().load(I64, item, on));
+        let less = b.ins().icmp(IntCC::UnsignedLessThan, x, y);
+        b.ins().brif(less, yes, no);
+        // One of the two ways adds the number or takes it away, and the other leaves the sum alone or
+        // gives it something else.
+        let changed = match n & 1 {
+            0 => |b: &mut Builder, was, by| b.ins().isub(was, by),
+            _ => |b: &mut Builder, was, by| b.ins().iadd(was, by),
+        };
+        for (side, adds) in [(yes, n & 2 != 0), (no, n & 2 == 0)] {
+            b.switch_to_block(side);
+            let gets = match (adds, n & 4 != 0) {
+                (true, _) => changed(&mut b, was, by),
+                (false, true) => t,
+                (false, false) => was,
+            };
+            b.def_var(sum, gets);
+            b.ins().jump(on, &[]);
+        }
+        b.switch_to_block(on);
+        let so_far = b.use_var(other);
+        let both = b.ins().iadd(so_far, by);
+        b.def_var(other, both);
+        let less = b.ins().iadd_imm_s(t, -1);
+        b.def_var(left, less);
+        let go = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(go, turn, end);
+        b.switch_to_block(end);
+        let (one, two) = (b.use_var(sum), b.use_var(other));
+        let gives = b.ins().imul_imm_s(one, 3);
+        let gives = b.ins().iadd(gives, two);
+        b.ins().return_(&[gives]);
+        all.push(vec![b.finish()]);
+    }
+    all
+}
+
+/// The first block of a body: what it's given, and the variables that have what all bodies have in
+/// common.
+fn begins(b: &mut Builder) -> (Vec<Value>, [Variable; COMMON]) {
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    let common = std::array::from_fn(|n| {
+        let var = b.declare_var(b.type_of(params[n]));
+        b.def_var(var, params[n]);
+        var
+    });
+    b.have_in_common(common);
+    (params, common)
+}
+
+/// A body comes back with these two words.
+fn comes_back(b: &mut Builder, common: [Variable; COMMON], gives: &[Value]) {
+    let [steps, context] = [COMMON_STEPS, COMMON_CONTEXT].map(|n| b.use_var(common[n]));
+    b.ins().hand_back(steps, context);
+    b.ins().return_(gives);
+}
+
+/// A body calls another one. It gives it its own frame and record, each some way on, as cig's code
+/// does; or something else in the place of one of them, or of both. And it asks for all that comes
+/// back, some of it behind the next question alone, or in the turns of a loop there.
+fn bodies() -> Vec<Vec<Function>> {
+    const INTS: i32 = arena::INTS.start;
+    let calls = |n: u32| {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let left = b.declare_var(I64);
+        let two = b.ins().iconst(I64, 2);
+        b.def_var(left, two);
+        let sig = Signature::of_a_body(1).called_further_on([0, 352, 0, 192]);
+        let sig = b.import_signature(sig);
+        let called = b.import_function(Callee::Unit(1), sig);
+        let mut with = common.map(|var| b.use_var(var)).to_vec();
+        with.push(with[COMMON_FRAME]);
+        if n & 1 != 0 {
+            with[COMMON_FRAME] = params[COMMON];
+        }
+        if n & 2 != 0 {
+            with[COMMON_RECORD] = params[COMMON_STEPS];
+        }
+        let gave = b.ins().call(called, &with);
+        b.def_var(common[COMMON_STEPS], gave[2 + COMMON_STEPS]);
+        if n & 4 != 0 {
+            for (at, v) in (INTS..).step_by(8).zip(&gave) {
+                b.ins().store(*v, params[COMMON_CONTEXT], at);
+            }
+        }
+        let [aside, on] = [(); 2].map(|()| b.create_block());
+        let less = b.ins().icmp_imm_s(IntCC::SignedLessThan, gave[1], 0);
+        b.ins().brif(less, aside, on);
+        b.switch_to_block(aside);
+        let more = b.ins().iadd(gave[0], params[COMMON]);
+        b.ins().store(more, params[COMMON_CONTEXT], INTS + 64);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        for (at, v) in (INTS + 72..).step_by(8).zip(&gave) {
+            b.ins().store(*v, params[COMMON_CONTEXT], at);
+        }
+        if n & 8 != 0 {
+            let end = b.create_block();
+            let less = b.use_var(left);
+            let less = b.ins().iadd_imm_s(less, -1);
+            b.def_var(left, less);
+            let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+            b.ins().brif(more, on, end);
+            b.switch_to_block(end);
+        }
+        comes_back(&mut b, common, &gave[..2]);
+        b.finish()
+    };
+    // The steps that it was given are asked for as a word, where one way has called a body and has
+    // others left, and the other way hasn't.
+    let parts = |is_cold: bool| {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let sig = b.import_signature(Signature::of_a_body(1));
+        let called = b.import_function(Callee::Unit(1), sig);
+        let [aside, on] = [(); 2].map(|()| b.create_block());
+        if is_cold {
+            b.set_cold_block(aside);
+        }
+        let less = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[COMMON], 0);
+        b.ins().brif(less, aside, on);
+        let calls = |b: &mut Builder, word: Value| {
+            let mut with = common.map(|var| b.use_var(var)).to_vec();
+            with[COMMON_STEPS] = params[COMMON_RECORD];
+            with.push(word);
+            b.ins().call(called, &with)
+        };
+        b.switch_to_block(aside);
+        calls(&mut b, params[COMMON]);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let gave = calls(&mut b, params[COMMON_STEPS]);
+        b.def_var(common[COMMON_STEPS], gave[2 + COMMON_STEPS]);
+        comes_back(&mut b, common, &gave[..2]);
+        b.finish()
+    };
+    // Something else goes in the place of what it was given, which is asked for again behind the
+    // call, and nothing was ever written or parted.
+    let straight = |n: u32| {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let sig = b.import_signature(Signature::of_a_body(1));
+        let called = b.import_function(Callee::Unit(1), sig);
+        let nothing = b.ins().iconst(I64, 0);
+        let mut with = params[..COMMON].to_vec();
+        for n in [COMMON_FRAME, COMMON_STEPS, COMMON_RECORD]
+            .into_iter()
+            .filter(|at| n >> at & 1 != 0)
+        {
+            with[n] = nothing;
+        }
+        with.push(params[COMMON_RECORD]);
+        let gave = b.ins().call(called, &with);
+        for (at, v) in (INTS..).step_by(8).zip(&params[1..]) {
+            b.ins().store(*v, params[COMMON_CONTEXT], at);
+        }
+        comes_back(&mut b, common, &gave[..2]);
+        b.finish()
+    };
+    let all = (0..16).map(calls).chain([true, false].map(parts));
+    let all = all.chain([2, 4, 8, 14].map(straight));
+    all.map(|f| vec![f, gives_the_common_back()]).collect()
+}
+
+/// A body that takes three steps, and gives the sum of its frame and its record and three times the
+/// word it was given.
+fn gives_the_common_back() -> Function {
+    let mut b = Builder::new(Signature::of_a_body(1));
+    let (params, common) = begins(&mut b);
+    let less = b.ins().iadd_imm_s(params[COMMON_STEPS], -3);
+    b.def_var(common[COMMON_STEPS], less);
+    let sum = b.ins().iadd(params[COMMON_FRAME], params[COMMON_RECORD]);
+    let more = b.ins().imul_imm_s(params[COMMON], 3);
+    comes_back(&mut b, common, &[sum, more]);
+    b.finish()
+}
+
+/// A loop of a body's with more variables than registers, which seldom calls another body. So what
+/// they have in common has given its registers away there. One of the variables gets what comes
+/// back in the place of the frame, the record or the context, and what it had is asked for again.
+fn given_away() -> Vec<Vec<Function>> {
+    const INTS: i32 = arena::INTS.start;
+    const MANY: usize = 12;
+    let calls = |own: usize, of: usize| {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let sig = Signature::of_a_body(1).called_further_on([0, 64, 0, 64]);
+        let sig = b.import_signature(sig);
+        let called = b.import_function(Callee::Unit(1), sig);
+        let left = b.declare_var(I64);
+        let all: [Variable; MANY] = std::array::from_fn(|_| b.declare_var(I64));
+        let few = b.ins().iconst(I64, 9);
+        b.def_var(left, few);
+        for (n, var) in (1..).zip(all) {
+            let v = b.ins().imul_imm_s(params[COMMON], n);
+            b.def_var(var, v);
+        }
+        let [turn, aside, on, end] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(aside);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let less = b.use_var(left);
+        let less = b.ins().iadd_imm_s(less, -1);
+        b.def_var(left, less);
+        for (n, var) in all.into_iter().enumerate() {
+            let [x, y] = [var, all[(n + 1) % MANY]].map(|var| b.use_var(var));
+            let sum = b.ins().iadd(x, y);
+            b.def_var(var, sum);
+        }
+        let had = b.use_var(all[own]);
+        let fifth = b.ins().icmp_imm_s(IntCC::Equal, less, 5);
+        b.ins().brif(fifth, aside, on);
+        b.switch_to_block(aside);
+        let mut with = common.map(|var| b.use_var(var)).to_vec();
+        with.push(had);
+        let gave = b.ins().call(called, &with);
+        b.def_var(all[own], gave[2 + of]);
+        b.def_var(common[COMMON_STEPS], gave[2 + COMMON_STEPS]);
+        b.ins().store(had, params[COMMON_CONTEXT], INTS);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let again = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(again, turn, end);
+        b.switch_to_block(end);
+        for (at, var) in (INTS + 8..).step_by(8).zip(all) {
+            let v = b.use_var(var);
+            b.ins().store(v, params[COMMON_CONTEXT], at);
+        }
+        let gives = [all[0], all[1]].map(|var| b.use_var(var));
+        comes_back(&mut b, common, &gives);
+        b.finish()
+    };
+    let each = [COMMON_CONTEXT, COMMON_FRAME, COMMON_RECORD].into_iter();
+    let each = each.flat_map(|of| (0..MANY).map(move |own| (own, of)));
+    each.map(|(own, of)| vec![calls(own, of), gives_the_common_back()])
+        .collect()
+}
+
+/// A loop of a body's whose turns end with other steps than they began with, and never ask for those.
+/// So by what is read and written, another variable could have the register of the steps in the
+/// first part of each turn. But a body that is seldom called there gives back its own steps in it,
+/// and what was read of the other variable is used behind that. In the last one nobody takes what
+/// the body gives back, and the steps from before the call are asked for at the end.
+fn steps_at_the_end() -> Vec<Vec<Function>> {
+    const INTS: i32 = arena::INTS.start;
+    let calls = |n: u32| {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let sig = b.import_signature(Signature::of_a_body(1));
+        let called = b.import_function(Callee::Unit(1), sig);
+        let [left, word, sum] = [(); 3].map(|()| b.declare_var(I64));
+        let [turn, calls, on, end] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(calls);
+        let few = b.ins().iconst(I64, 5);
+        b.def_var(left, few);
+        b.def_var(sum, params[COMMON]);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        // These two are asked for more often than the other.
+        let t = b.use_var(left);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd(so_far, t);
+        b.def_var(sum, more);
+        let far = b.ins().imul_imm_s(t, 8);
+        let at = b.ins().iadd(params[COMMON_CONTEXT], far);
+        let v = b.ins().load(I64, at, INTS);
+        // One of two, so that what is read of it has no other name.
+        either(&mut b, v, 0, word, v, params[COMMON]);
+        let x = b.use_var(word);
+        let other = b.ins().load(I64, at, INTS + 8);
+        let less = b.ins().icmp_imm_s(IntCC::SignedLessThan, other, 0);
+        b.ins().brif(less, calls, on);
+        b.switch_to_block(calls);
+        // (Whoever asked for the steps would have them alive up to here.)
+        let has = |at: usize| match at {
+            COMMON_STEPS => b.ins().iconst(I64, 0),
+            at => b.use_var(common[at]),
+        };
+        let mut with: Vec<Value> = (0..COMMON).map(has).collect();
+        with.push(if n == 0 { x } else { t });
+        let gave = b.ins().call(called, &with);
+        b.ins().store(gave[1], at, INTS + 40);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let so_far = b.use_var(sum);
+        let more = b.ins().imul_imm_s(so_far, 7);
+        let more = b.ins().iadd(more, x);
+        b.def_var(sum, more);
+        either(&mut b, t, 2, common[COMMON_STEPS], t, more);
+        let less = b.ins().iadd_imm_s(t, -1);
+        b.def_var(left, less);
+        let again = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(again, turn, end);
+        b.switch_to_block(end);
+        let gives = b.use_var(sum);
+        comes_back(&mut b, common, &[gives, gives]);
+        b.finish()
+    };
+    let older = || {
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let (params, common) = begins(&mut b);
+        let sig = b.import_signature(Signature::of_a_body(1));
+        let called = b.import_function(Callee::Unit(1), sig);
+        let [left, word, sum] = [(); 3].map(|()| b.declare_var(I64));
+        let [turn, calls, end] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(calls);
+        let few = b.ins().iconst(I64, 5);
+        b.def_var(left, few);
+        b.def_var(sum, params[COMMON]);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let t = b.use_var(left);
+        let far = b.ins().imul_imm_s(t, 1_000_003);
+        b.def_var(common[COMMON_STEPS], far);
+        either(&mut b, t, 2, word, params[COMMON], t);
+        let x = b.use_var(word);
+        let more = b.ins().imul_imm_s(x, 7);
+        b.ins().jump(calls, &[]);
+        b.switch_to_block(calls);
+        let has = |at: usize| match at {
+            COMMON_STEPS => b.ins().iconst(I64, 0),
+            at => b.use_var(common[at]),
+        };
+        let mut with: Vec<Value> = (0..COMMON).map(has).collect();
+        with.push(more);
+        let gave = b.ins().call(called, &with);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd(so_far, gave[0]);
+        let more = b.ins().iadd(more, gave[1]);
+        b.def_var(sum, more);
+        let less = b.ins().iadd_imm_s(t, -1);
+        b.def_var(left, less);
+        let again = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(again, turn, end);
+        b.switch_to_block(end);
+        let gives = b.use_var(sum);
+        comes_back(&mut b, common, &[gives, gives]);
+        b.finish()
+    };
+    let all = (0..2).map(calls).chain([older()]);
+    all.map(|f| vec![f, gives_the_common_back()]).collect()
 }
 
 /// A word gets one less, or is found to be the last one: as cig counts a block's holders, and
@@ -1832,7 +2223,7 @@ fn late_homes() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -2069,7 +2460,7 @@ fn nine_turns(
     let mut b = Builder::new(Signature {
         params: vec![I64; 3],
         returns: vec![I64],
-        keeps_registers: false,
+        ..Signature::default()
     });
     let first = b.create_block();
     let params = b.take_params(first);
@@ -2232,7 +2623,7 @@ fn short_lives() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -2588,7 +2979,7 @@ fn copied() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -2718,7 +3109,7 @@ fn turned() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -2941,7 +3332,7 @@ fn entered_twice() -> Vec<Vec<Function>> {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -3011,12 +3402,13 @@ fn entered_twice() -> Vec<Vec<Function>> {
 fn only_chooses() -> Vec<Vec<Function>> {
     const INTS: i32 = arena::INTS.start;
     let mut all = Vec::new();
-    for n in 0..31 {
+    for n in 0..46 {
         let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
         let first = b.create_block();
         let params = b.take_params(first);
         b.switch_to_block(first);
         let [left, sum, a, c, fuel] = [(); 5].map(|()| b.declare_var(I64));
+        let narrow = b.declare_var(I32);
         let [turn, yes, no, on, end, cold] = [(); 6].map(|()| b.create_block());
         b.set_cold_block(cold);
         let few = b.ins().iconst(I64, 7);
@@ -3024,8 +3416,10 @@ fn only_chooses() -> Vec<Vec<Function>> {
         b.def_var(sum, params[2]);
         b.def_var(a, params[1]);
         b.def_var(c, params[2]);
+        let all_bits = b.ins().iconst(I32, -1);
+        b.def_var(narrow, all_bits);
         // It lasts for three times the way that takes some of it.
-        let some = b.ins().iconst(I64, 3);
+        let some = b.ins().iconst(I64, if n == 37 { 12 } else { 3 });
         b.def_var(fuel, some);
         // Two words that are read once, where the loop begins to count, and it may begin further
         // on.
@@ -3075,6 +3469,33 @@ fn only_chooses() -> Vec<Vec<Function>> {
             b.ins().jump(on, &[]);
             b.switch_to_block(asks);
         }
+        // What a turn has read already, or worked out: that's what the variables have where it's
+        // asked, but for one that was written since.
+        let was = b.use_var(a);
+        if n == 45 {
+            // On one of two ways alone.
+            let [aside, asks] = [(); 2].map(|()| b.create_block());
+            let third = b.ins().icmp_imm_s(IntCC::Equal, t, 3);
+            b.ins().brif(third, aside, asks);
+            b.switch_to_block(aside);
+            let more = b.ins().iadd_imm_s(t, 1000);
+            b.def_var(a, more);
+            b.ins().jump(asks, &[]);
+            b.switch_to_block(asks);
+        }
+        let mut steps = b.use_var(fuel);
+        if n == 37 {
+            let (less, none) = b.ins().take_away(steps, 1);
+            let on_ = b.create_block();
+            b.ins().brif(none, cold, on_);
+            b.switch_to_block(on_);
+            b.def_var(fuel, less);
+            steps = less;
+        }
+        if n == 38 {
+            let more = b.ins().iadd_imm_s(t, 100);
+            b.def_var(a, more);
+        }
         let is = match n {
             // Whether they are equal, whether one is less than a constant or than what is known
             // from the turns before, whether one is less than a number that no memory had, and
@@ -3099,9 +3520,100 @@ fn only_chooses() -> Vec<Vec<Function>> {
             7 => b.ins().icmp(IntCC::UnsignedLessThan, x, y),
             _ => b.ins().icmp(IntCC::SignedLessThan, x, y),
         };
-        b.ins().brif(is, yes, if n == 8 { on } else { no });
+        match n {
+            8 | 31 | 32 | 34 | 36..=40 | 45 => b.ins().brif(is, yes, on),
+            33 => b.ins().brif(is, on, yes),
+            _ => b.ins().brif(is, yes, no),
+        }
         b.switch_to_block(yes);
         match n {
+            // One is counted, and it takes a step. The other way leaves all as it is; or this is
+            // the way that yes leads to.
+            31 | 33 => {
+                let had = b.use_var(fuel);
+                let (less, none) = b.ins().take_away(had, 1);
+                let on_ = b.create_block();
+                b.ins().brif(none, cold, on_);
+                b.switch_to_block(on_);
+                b.def_var(fuel, less);
+                let was = b.use_var(a);
+                let one = b.ins().iconst(I64, 1);
+                let (more, over) = b.ins().sadd_overflow(was, one);
+                let on_ = b.create_block();
+                b.ins().brif(over, cold, on_);
+                b.switch_to_block(on_);
+                b.def_var(a, more);
+            }
+            // More than one, and what the memory has. What the sum is goes on.
+            32 => {
+                let had = b.use_var(fuel);
+                let (less, none) = b.ins().take_away(had, 2);
+                let on_ = b.create_block();
+                b.ins().brif(none, cold, on_);
+                b.switch_to_block(on_);
+                b.def_var(fuel, less);
+                let was = b.use_var(a);
+                let more = b.ins().isub(was, y);
+                b.def_var(a, more);
+                b.def_var(c, more);
+            }
+            // To what was read in front of the question.
+            36 | 37 => {
+                let (less, none) = b.ins().take_away(steps, 1);
+                let on_ = b.create_block();
+                b.ins().brif(none, cold, on_);
+                b.switch_to_block(on_);
+                b.def_var(fuel, less);
+                let one = b.ins().iconst(I64, 1);
+                let more = match n {
+                    36 => b.ins().iadd(one, was),
+                    _ => b.ins().iadd(was, one),
+                };
+                b.def_var(a, more);
+            }
+            // To what the variable had before something else was written there.
+            38 | 45 => {
+                let more = b.ins().iadd_imm_s(was, 1);
+                b.def_var(a, more);
+            }
+            // To an int of 32 bits, which is one of 32 bits behind that as well.
+            39 => {
+                let had = b.use_var(narrow);
+                let more = b.ins().iadd_imm_s(had, 1);
+                b.def_var(narrow, more);
+            }
+            // Both get the sum of both.
+            40 => {
+                let [x, y] = [a, c].map(|var| b.use_var(var));
+                let more = b.ins().iadd(x, y);
+                b.def_var(a, more);
+                b.def_var(c, more);
+            }
+            // What a variable of another name had, and one more: read on either way, or in front of
+            // the question; or what the two have there isn't the same.
+            41..=43 => {
+                let had = if n == 41 { b.use_var(a) } else { was };
+                let more = b.ins().iadd_imm_s(had, 1);
+                b.def_var(c, more);
+            }
+            // Either way counts something of its own.
+            44 => {
+                let had = b.use_var(a);
+                let more = b.ins().iadd_imm_s(had, 1);
+                b.def_var(a, more);
+            }
+            // The same is added twice, and then to what is no longer that.
+            34 => {
+                let was = b.use_var(a);
+                let more = b.ins().iadd_imm_s(was, 9);
+                b.def_var(a, more);
+                let was = b.use_var(c);
+                let more = b.ins().iadd_imm_s(was, 9);
+                b.def_var(c, more);
+                let was = b.use_var(c);
+                let more = b.ins().iadd_imm_s(was, -1);
+                b.def_var(c, more);
+            }
             // They change places.
             9 => {
                 let (was, had) = (b.use_var(a), b.use_var(c));
@@ -3227,7 +3739,7 @@ fn only_chooses() -> Vec<Vec<Function>> {
         if n != 14 {
             b.ins().jump(on_, &[]);
         }
-        if n != 8 {
+        if ![8, 31, 32, 33, 34, 36, 37, 38, 39, 40, 45].contains(&n) {
             b.switch_to_block(no);
             match n {
                 17 => {
@@ -3236,6 +3748,20 @@ fn only_chooses() -> Vec<Vec<Function>> {
                     b.def_var(c, less);
                 }
                 24 => b.def_var(c, y),
+                41 => {
+                    let had = b.use_var(a);
+                    b.def_var(c, had);
+                }
+                42 => b.def_var(c, was),
+                44 => {
+                    let had = b.use_var(c);
+                    let more = b.ins().iadd_imm_s(had, 1);
+                    b.def_var(c, more);
+                }
+                43 => {
+                    let had = b.use_var(fuel);
+                    b.def_var(c, had);
+                }
                 // Two places take turns, and the loop remembers both.
                 30 => {
                     let (was, had) = (b.use_var(a), b.use_var(c));
@@ -3275,6 +3801,11 @@ fn only_chooses() -> Vec<Vec<Function>> {
             let [five, nine] = [5, 9].map(|k| b.ins().iconst(I64, k));
             let which = b.ins().select(is, five, nine);
             add_to(&mut b, sum, which);
+        }
+        if n == 39 {
+            let had = b.use_var(narrow);
+            let wide = b.ins().uextend(I64, had);
+            add_to(&mut b, sum, wide);
         }
         for var in [a, c, fuel] {
             let v = b.use_var(var);
@@ -3320,9 +3851,19 @@ fn the_functions_by_hand_have_what_moves_go_by() {
         chosen,
         [
             1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1,
-            0, 0
+            0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
         ]
     );
+    // What is left of choices between two sums: the number is chosen, and the answer is the number
+    // where that is one.
+    let selects: Vec<usize> = (only_chooses()[31..].iter())
+        .map(|unit| {
+            let f = crate::flint::folded(&unit[0], Arch::X86_64);
+            let is = |at: &usize| matches!(f.step(*at).0, Step::Op(Op::Select(..)));
+            (0..f.len()).filter(is).count()
+        })
+        .collect();
+    assert_eq!(selects, [0, 3, 0, 2, 2, 0, 0, 1, 1, 2, 0, 0, 1, 0, 1]);
     let turned: Vec<usize> = (turned().iter())
         .map(|unit| crate::flint::turned(&unit[0]))
         .collect();
@@ -3457,7 +3998,7 @@ fn a_short_run_of_cold_code_is_not_called() {
         let mut b = Builder::new(Signature {
             params: vec![I64; 3],
             returns: vec![I64],
-            keeps_registers: false,
+            ..Signature::default()
         });
         let first = b.create_block();
         let params = b.take_params(first);
@@ -3632,13 +4173,64 @@ fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
         let (n, at, way) = (parts.next()??, parts.next()??, parts.next()??);
         unit[n] = with_less(&unit[n], at).into_iter().nth(way)?;
     }
-    unit.iter().all(|f| f.check().is_ok()).then_some(unit)
+    let is_one = |f: &Function| f.check().is_ok() && keeps_the_common(f);
+    unit.iter().all(is_one).then_some(unit)
+}
+
+/// Whether a body still keeps what it owes its caller: it gives back what they have in common, all
+/// but the steps as it was given them, and has said in the context how many steps are left. After
+/// one that doesn't its caller may do anything, and no back end is to blame.
+fn keeps_the_common(f: &Function) -> bool {
+    if !f.signature.is_a_body {
+        return true;
+    }
+    let Some(common) = f.common else {
+        return false;
+    };
+    let steps = || f.steps.iter();
+    let params = steps().find_map(|(step, makes)| match step {
+        Step::Params(_) => Some(makes.start),
+        _ => None,
+    });
+    let writes = |var: Variable| {
+        steps().filter_map(move |(step, _)| match step {
+            Step::Write(to, v) if *to == var => Some(*v),
+            _ => None,
+        })
+    };
+    let is_steady = |n: usize| {
+        let param = params.map(|first| Value(first + n as u32));
+        match n {
+            COMMON_STEPS => writes(common[n]).next() == param,
+            _ => writes(common[n]).eq(param),
+        }
+    };
+    let reads = |v: Value, var: Variable| {
+        let mut made = steps().filter(|(_, makes)| makes.start as usize == v.index());
+        made.any(|(step, _)| *step == Step::Read(var))
+    };
+    let ends_well = |block| {
+        let own = &f.steps[f.steps_of(block)];
+        let Some((Step::End(End::Return(with)), _)) = own.last() else {
+            return true;
+        };
+        let theirs = &with[with.len() - COMMON..];
+        let says_the_steps = |(step, _): &super::Said| match step {
+            Step::Op(Op::HandBack(steps, context)) => {
+                reads(*steps, common[COMMON_STEPS]) && reads(*context, common[COMMON_CONTEXT])
+            }
+            _ => false,
+        };
+        own.iter().any(says_the_steps) && theirs.iter().zip(common).all(|(v, var)| reads(*v, var))
+    };
+    (0..COMMON).all(is_steady) && f.filled().all(ends_well)
 }
 
 /// The same of a unit that Flint gets wrong, made as small as it
 /// can be with the difference still there. Wrong code may do anything, so
 /// each try is a process of its own. With `CIG_IR_STRAIGHT` every variable of
-/// the code in no loop has a register, as in one of the runs above.
+/// the code in no loop has a register, as in one of the runs above, and with
+/// `CIG_IR_BORROWS` registers are borrowed at once, as in another.
 #[test]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
@@ -3653,24 +4245,25 @@ fn a_unit_is_made_small() {
         let held = |n: usize| {
             std::mem::forget(vec![0u8; 4096 + 16 * n]);
             let unit = [(number, unit.clone())].into_iter();
-            match std::env::var_os("CIG_IR_STRAIGHT") {
-                Some(_) => crate::flint::with_registers_everywhere(|| hold_these(&own, unit)),
-                None => hold_these(&own, unit),
+            let hold = || hold_these(&own, unit);
+            match ["CIG_IR_STRAIGHT", "CIG_IR_BORROWS"].map(|way| std::env::var_os(way).is_some()) {
+                [true, _] => crate::flint::with_registers_everywhere(hold),
+                [_, true] => crate::flint::with_registers_borrowed_at_once(hold).0,
+                _ => hold(),
             }
         };
-        let differs = |held: Result<Seen, String>| match held {
-            Err(what) => !what.contains("is none"),
-            Ok(_) => false,
-        };
-        match (0..100).map(held).any(differs) {
-            true => println!("DIFFERS"),
-            false => println!("NONE"),
+        let differs = |held: Result<Seen, String>| held.err().filter(|e| !e.contains("is none"));
+        match (0..100).map(held).find_map(differs) {
+            Some(what) if what.contains("unit Some(") => println!("{what}\nREFUSED"),
+            Some(what) => println!("{what}\nDIFFERS"),
+            None => println!("NONE"),
         }
         return;
     }
     let test = concat!(module_path!(), "::a_unit_is_made_small");
     let test = test.split_once("::").expect("a crate and a path").1;
-    let differs = |less: &str| {
+    // How it goes wrong: another way than at first may be a mistake of the unit's own by then.
+    let goes_wrong = |less: &str| {
         let mut child = again()
             .args(["--exact", test, "--nocapture", "--ignored"])
             .env(LESS, less)
@@ -3685,16 +4278,20 @@ fn a_unit_is_made_small() {
             if start.elapsed() > patience(2) {
                 child.kill().expect("stopped");
                 child.wait().expect("waited for");
-                return false;
+                return None;
             }
             std::thread::sleep(Duration::from_micros(200));
         }
         let ended = child.wait_with_output().expect("waited for");
         // One that crashed was wrong as well.
-        !ended.status.success() || String::from_utf8_lossy(&ended.stdout).contains("DIFFERS")
+        let said = String::from_utf8_lossy(&ended.stdout);
+        let is = |way: &&str| said.contains(way) || *way == "DIFFERS" && !ended.status.success();
+        ["REFUSED", "DIFFERS"].into_iter().find(is)
     };
     let mut less = String::new();
-    assert!(differs(&less), "it does what the IR says");
+    let at_first = goes_wrong(&less);
+    assert!(at_first.is_some(), "it does what the IR says");
+    let differs = |less: &str| goes_wrong(less) == at_first;
     loop {
         let before = less.len();
         let mut unit = unit_with(number, &less).expect("a unit");
@@ -3703,7 +4300,7 @@ fn a_unit_is_made_small() {
             for at in (0..own.len()).rev() {
                 for (way, f) in with_less(own, at).into_iter().enumerate() {
                     let more = format!("{less}{n}:{at}:{way},");
-                    if f.check().is_ok() && differs(&more) {
+                    if f.check().is_ok() && keeps_the_common(&f) && differs(&more) {
                         (*own, less) = (f, more);
                         break;
                     }

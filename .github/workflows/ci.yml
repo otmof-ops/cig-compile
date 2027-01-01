@@ -412,7 +412,7 @@ jobs:
           # each other, for as long as there are two (#144). The generated programs are Flint's
           # alone: the nightly makes its own by both.
           if [ "$RUNNER_OS" = Linux ]; then
-            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint
+            export DIFF_PROFILE=seen,lies,each,plan,marks,some,part DIFF_BACKENDS=flint
             case "$PART" in scripts | walk) export DIFF_BACKENDS=flint,cranelift ;; esac
           fi
           # On macOS one more build of each stage c program and not two: the machine code is
