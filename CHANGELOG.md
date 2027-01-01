@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A function keeps its machine code where another way reads the same value out of something else**
+  (otmof-ops/cig-script#388; decision 0036, section 10). In `y = z.f; x = y.l; z.f = null` nobody has
+  `y` but the field, so `x` is held by itself before that gets something else. If the function put `y`
+  into a list on another way and read it from there, machine code took it for that list's on every
+  way. It found out when `y` went, left for the bytecode each time, and after a while nobody entered
+  it any more. A loop that calls five small functions, one of them like that, takes 0.50 of its
+  cycles now. None of the 47 programs that are counted changes.
+- **A script's first run waits less for its compiler** (otmof-ops/cig-script#388; decision 0051).
+  What a compile runs of `cig-cherry` lies side by side in a release now, what the training never
+  ran lies apart, and both programs bring the pages that they correct by one call. `cig-cherry`
+  starts in 0.76 of the time and `cigcompile` in 0.69. A compile takes 0.95 of the cycles, the
+  system's among them, and holds 2 MB less, which is 0.84 of its memory. That goes for the Linux
+  releases on x86-64 and aarch64. And the names of their functions are packed there, as cig's are:
+  `cigcompile` is 23.6 MB and was 27.6, `cig-cherry` 18.9 and was 22.3.
 - **Functions call each other for less** (otmof-ops/cig-script#388; decision 0056). What every
   function needs, where its registers are, how many steps are left and the record of its call, has
   the same registers of the processor in all machine code now, on x86-64 and on ARM, and nobody
@@ -19,6 +33,24 @@ project follows semantic versioning.
 - **A loop that counts some of what it goes over waits for less** (otmof-ops/cig-script#388; decision
   0050, section 4). In `for b in xs { if b { n += 1 } }` the answer chose between two sums, and the
   next turn waited for the choice. Now the answer is the number that is added.
+- **A variable that only such a function shares lies in its register** (otmof-ops/cig-script#388;
+  decision 0058, point 5). `total` in `each(xs, pack(x) { total += x })` belongs to two functions,
+  so the bytecode has it in a block of its own. Where no value is made of the function, nobody
+  else can reach it, and machine code has it in a register of the machine's. The same holds for a
+  function that is written in the call of a list's `map` or `filter`, which was no walk in place
+  at all if it wrote to a variable. Such an `each` over eight numbers takes 18 cycles instead of
+  62, and its loop by hand 13 to 15. A `map` over eight numbers with a function that counts takes 696
+  instructions where it took 6,274. A function that adds up with an `each` of its own takes 0.38 of
+  the cycles it took, since its body begins where the function does.
+- **A walk that a script writes itself costs what its loop costs** (otmof-ops/cig-script#388;
+  decision 0058). `each(xs, pack(x) { .. })`, where `each` is the script's own, made a function,
+  copied the list, and called through a value for each item. Now the call goes in place with the
+  function that is written in it, up to three deep. Nobody makes a value of that function if
+  nobody reads one, and the loop walks the list itself where the function writes to none. A
+  walk over eight numbers that adds up takes 62 cycles where it took 356, and Havlak of Are We
+  Fast Yet, which has twelve such walks, three quarters of its cycles. Where a body stops in the middle, the
+  runtime makes the functions that the bytecode has there. This needs a runtime of `cig-native`'s
+  interface 22.
 - **A function that is made a plainer way says so.** Where the back end finds no register for some
   instruction of a function it gives it up, and the function is made the older way: right, and
   slower wherever it goes, and nobody heard of it. Its line in `cig-cherry bodies --report` says that

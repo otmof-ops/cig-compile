@@ -1,0 +1,70 @@
+# Walks of a script's own over what is no plain list of numbers: a text, a map, what comes out of data, and
+# what cannot be walked. The loop asks for the kind each time, whatever function it is handed.
+pull each(xs, f) {
+  for x in xs {
+    f(x)
+  }
+}
+
+pull fold(xs, t, f) {
+  for x in xs {
+    t = f(t, x)
+  }
+  snuff t
+}
+
+pull at(xs, f) {
+  for i in 0..xs.len() {
+    f(xs[i], i)
+  }
+}
+
+pull work(xs) {
+  roll n = 0
+  roll said = []
+  try {
+    each(xs, pack(x) {
+      n += 1
+      said.push(x)
+    })
+  } ashtray e {
+    said.push(e.message)
+  }
+  try {
+    said.push(fold(xs, "", pack(t, x) => "${t}${x};"))
+  } ashtray e {
+    said.push(e.message)
+  }
+  try {
+    at(xs, pack(x, i) {
+      n += i
+      said.push([x, i])
+    })
+  } ashtray e {
+    said.push(e.message)
+  }
+  snuff [n, said]
+}
+stick m = {a: 1, b: [2], c: null}
+roll all = []
+for turn in 0..300 {
+  all = []
+  for xs in [[1, 2], "héß", "", m, {}, json.parse("[1, 2.5, null]"), json.parse("{\"k\": [1]}"), 5, null, [[1], [2, 3]], (0..4).map(pack(i) => i * 1.5), "abc".split("")] {
+    all.push(work(xs))
+  }
+}
+for one in all { exhale one }
+
+# A map that gets keys while it's walked
+pull grows(m) {
+  roll n = 0
+  each(m, pack(k) {
+    n += 1
+    if n < 5 {
+      m["k${n}"] = n
+    }
+  })
+  snuff [n, m]
+}
+for i in 0..100 { grows({a: 1, b: 2}) }
+exhale grows({a: 1, b: 2}), grows({})

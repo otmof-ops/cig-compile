@@ -372,6 +372,7 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            read_out: Vec::new(),
             inside: Vec::new(),
             stops: None,
             most: None,
@@ -413,6 +414,7 @@ impl Walk<'_> {
         head.keys = first.keys.clone();
         head.ups = first.ups.clone();
         head.numbers = first.numbers.clone();
+        head.read_out = first.read_out.clone();
         head.inside = first.inside.clone();
         head.stops = first.most.clone();
         for way in &own[1..] {
@@ -422,6 +424,12 @@ impl Walk<'_> {
                 .stops
                 .filter(|least| other.most.as_ref() == Some(least));
             head.numbers.retain(|tag| other.numbers.contains(tag));
+            head.read_out.retain_mut(|out| {
+                let same = other.came_from(out.what);
+                let same = same.filter(|same| (same.of, same.by) == (out.of, out.by));
+                out.lies &= same.is_some_and(|same| same.lies);
+                same.is_some()
+            });
             head.ups.retain_mut(|up| {
                 let is = |x: &&Up| (x.up, x.at) == (up.up, up.at);
                 let Some(same) = other.ups.iter().find(is) else {
@@ -2131,7 +2139,7 @@ impl Walk<'_> {
         self.picture.ahead = 0;
         self.picture.is_over = false;
         self.picture.innermost = head.innermost;
-        self.picture.read_out.clear();
+        self.picture.read_out = head.read_out.clone();
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
         self.picture.items = head.items.clone();
