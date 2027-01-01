@@ -63,6 +63,8 @@ The list may lie somewhere else after it, as with C's `realloc`. So whoever was 
 
 Where the program says `n` right behind the literal, the list gets the room at once.
 
+**And where `n` is worked out it does so too** (1 January 2027). `[0].repeat(k + i % 7)` made its list first and then the count. So the list had room for one, and was made a second time for the others: three quarters of what Storage makes. Now cig works the count out first where the list's one thing is a constant, since nobody can see which came first (cig-script's changelog, "`[0].repeat(n)` works its count out first"). And machine code takes the count from wherever it is: a number written down, a register that has a whole number, or one that has just got one from another. The runtime gives room for up to 1,024 at once that way. For more it makes the list longer, as before: a count that a program worked out wrong shouldn't take memory before anybody has asked whether it may. A loop that makes rows of a computed length takes 0.79 of its cycles, and Storage 0.97, with 0.86 of its instructions.
+
 Storage of Are We Fast Yet makes 5,461 such lists in a turn, and takes 0.64 of the cycles it took. Sieve makes one of 5,000 and takes 0.73.
 
 ### 7. A text is made longer where it lies
@@ -143,7 +145,7 @@ In builds as they ship, beside the version before (0035), ten rounds on one perf
 - **One call for a function's leftover registers,** where a function begins. It saves another 5 to 13% of the code. But such a value mostly has another holder, and counting it down in place is quicker: the port of List took 1.08 to 1.17 of its instructions with the call.
 - **A holder for whoever is lent something, one register after the other.** Before a call each value goes to its place, and each time something older may go from there. With all of them counted first nothing is lent meanwhile, and nobody has to be asked behind it: the port of List takes 0.91 of the cycles and 0.75 of the code that it took with one after the other.
 - **Filling a repeated list in machine code.** How many values a program may make at once is the runtime's to know, so it's called in any case. A loop there is one for all bodies, and ten values take less than a call.
-- **Making no list at the literal,** only at the `repeat`. It would save one move of the items where `n` is worked out in between. But every way out of the body in between would have to make it.
+- **Making no list at the literal,** only at the `repeat`. It would save one move of the items where `n` is worked out in between. But every way out of the body in between would have to make it. (Working `n` out first, in cig, does the same for a list of one constant, and there's nothing in between then.)
 - **Leaving the body at the first map of a literal.** 1 to 2% less code, for a way out that each literal takes once, though nothing in the body is wrong.
 - **Remembering a list's items** as the picture remembers a map's fields. It changed no byte in seven ports. cig Flint knows already what was stored at an address, where one way leads there. Behind a map literal two ways come together, and there it doesn't.
 
