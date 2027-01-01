@@ -550,11 +550,7 @@ impl Walk<'_> {
                 self.gives(b, d, What::Int(v));
                 return Ok(());
             }
-            let (v, over) = match op {
-                CheckedOp::Add => b.ins().sadd_overflow(x, y),
-                CheckedOp::Sub => b.ins().ssub_overflow(x, y),
-                CheckedOp::Mul => b.ins().smul_overflow(x, y),
-            };
+            let (v, over) = b.ins().checked(op, x, y);
             self.leave_if(b, over, pc, false);
             if self.picture.sums.len() == SUMS {
                 self.picture.sums.remove(0);

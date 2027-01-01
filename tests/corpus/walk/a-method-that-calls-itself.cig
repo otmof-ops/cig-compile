@@ -1,0 +1,41 @@
+# A function that calls itself by way of the map that it lies in: no caller has it in its own code. It lies in the
+# register behind its caller's, where nobody else looks. A run may stop in any of the calls, and so may an error.
+pull sums(self, k) {
+  roll t = k
+  for i in 0..3 {
+    t = (t * 31 + i) % 1000
+    self.n = self.n + t
+  }
+  for i in 0..2 {
+    t = (t * 17 + i) % 1000
+    self.n = self.n - t
+  }
+  if k > 0 { snuff self.go(self, k - 1) + 1 }
+  snuff self.n
+}
+
+pull lists(self, k) {
+  roll l = []
+  for i in 0..k { l.push("a${i}") }
+  if k > 0 {
+    for y in self.go(self, k - 1) { l.push(y) }
+  }
+  snuff l
+}
+
+pull fails(self, k) {
+  roll l = []
+  for i in 0..k { l.push("a${i}") }
+  if k == 0 { snuff l[7] }
+  snuff self.go(self, k - 1)
+}
+
+exhale sums({n: 0, go: sums}, 6)
+exhale lists({go: lists}, 5)
+for turn in 0..2 {
+  try {
+    exhale fails({go: fails}, 5)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
