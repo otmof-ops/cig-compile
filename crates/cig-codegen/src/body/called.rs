@@ -6,11 +6,24 @@
 //! back, with no word to the runtime.
 //!
 //! **The two bodies share the work** so that each does what it knows. The
-//! caller hands over the first arguments in registers of the machine's, says how
-//! many loops it is in, and looks in the function's row whether there is a body
-//! to enter. The body that is entered looks whether there is room for it and
-//! leaves the one word behind by which the runtime finds out about the call. So a
-//! call is small where it is made, and what is long about it is there once.
+//! caller hands over the first arguments in registers of the machine's, and with them
+//! what it has in registers itself: where the function's own registers are, the steps
+//! that are left, and where the call's record is. It writes that record, by which the
+//! runtime finds out about the call. The function's row says what to call, and where there
+//! is no body to be entered that is code that refuses the call. The body that is entered
+//! looks whether so many calls may nest.
+//!
+//! **Which record is the innermost** the context says where the runtime looks. A body of the
+//! walk's writes its own there when it asks for something. One without a walk does
+//! so where it's called, and again behind each call it makes. A body that stops says nothing
+//! of it: whoever called it knows which record it was given.
+//!
+//! **A body comes back alike whoever entered it,** with what the function gives or with a stop,
+//! and with the steps that are left. Where the runtime came in further down, a return ends the
+//! frame.
+//!
+//! **Nothing moves** ([`mod@cig_native::room`]): a function's registers and the records
+//! stay where they are, so nobody asks for either again behind a call or a helper.
 //!
 //! **The arguments are lent** ([`cig_native::layout::ARGUMENTS`]): the caller holds
 //! them until the call is over, and nobody writes them to a frame unless somebody
@@ -36,16 +49,16 @@
 
 use cig_native::block::{CAPTURED, ROW as BLOCK_ROW, SHARED, SHARED_VALUE};
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{ARGUMENTS, CALLED, MARKS, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, MARKS, REFUSED, RETURNED};
 use cigscript::cig_bytecode::Quiet;
 use std::ops::Range;
 
 use super::*;
+use crate::ir::{COMMON, COMMON_RECORD, COMMON_STEPS};
 
 const CTX_FUNCTIONS: i32 = cig_native::layout::CONTEXT_FUNCTIONS as i32;
 pub(super) const CTX_TOP: i32 = cig_native::layout::CONTEXT_TOP as i32;
 pub(super) const CTX_TOP_END: i32 = cig_native::layout::CONTEXT_TOP_END as i32;
-const CTX_REGS_END: i32 = cig_native::layout::CONTEXT_REGS_END as i32;
 const CTX_SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
 const HLP_CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
@@ -61,7 +74,6 @@ const _: () = {
     assert!(CTX_FUNCTIONS == 80);
     assert!(CTX_TOP == 88);
     assert!(CTX_TOP_END == 96);
-    assert!(CTX_REGS_END == 104);
     assert!(HLP_CARRY == 128);
     assert!(FRAME == 64);
     assert!(FRAME_HOW == 0);
@@ -70,46 +82,94 @@ const _: () = {
     assert!(ROW == 48);
 };
 
-/// The signature of the body of a function of so many arguments: `fn(ctx, at) -> u64`
-/// to the runtime. Where another body calls the function it takes more
-/// ([`ARGUMENTS`]): the address of the function's `R(0)` and the words of the first
-/// arguments. It gives a second word back then, the result's. By the convention a
-/// function looks at no argument it was not given, and whoever calls at no result it
-/// doesn't know of.
+/// The signature of the body of a function of so many arguments ([`ARGUMENTS`]). The
+/// runtime enters it with a resume index ([`entered_at`]) and without a record ([`RECORD`]), and
+/// takes a stop. Another body calls the function: with the address of its `R(0)`, the
+/// steps that are left, the call's record, and the words of the first
+/// arguments. It gives a second word back then, the result's.
 pub(super) fn body_signature(arguments: usize) -> Signature {
-    const WORD: Type = types::I64;
-    let words = vec![WORD; arguments.min(ARGUMENTS)];
-    let takes = [&[ADDRESS, WORD, ADDRESS][..], &words].concat();
-    Signature::new(&takes, &[WORD, WORD])
+    Signature::of_a_body(arguments.min(ARGUMENTS))
 }
 
-/// Where the words of the first arguments begin among the parameters of a body.
-pub(super) const WORDS: usize = 3;
+/// Which parameter of a body is the call's record: null where the runtime enters the body.
+pub(super) const RECORD: usize = COMMON_RECORD;
 
-/// How a body was entered: the lower half of the word that says it. It has
-/// [`CALLED`], and so is less than zero, where another body calls its function.
-pub(super) fn entered_as(b: &mut Builder, how: Value) -> Value {
-    b.ins().ireduce(types::I32, how)
+/// Where the words of the first arguments begin.
+pub(super) const WORDS: usize = COMMON;
+
+/// Behind which of its results a body gives back what all bodies have in common.
+const GIVES: usize = 2;
+
+/// The variables of a body in `b` that have what all bodies have in common, in its order: its
+/// first `params`, from the start on. Whoever wants one of those asks for the variable: a back end
+/// may have it in a register everywhere, and has a parameter where the function begins.
+pub(super) fn in_common(b: &mut Builder, params: &[Value]) -> [Variable; COMMON] {
+    let vars = [0, 1, 2, 3].map(|n: usize| {
+        let ty = b.type_of(params[n]);
+        let var = b.declare_var(ty);
+        b.def_var(var, params[n]);
+        var
+    });
+    b.have_in_common(vars);
+    vars
 }
 
-/// The tag of argument `n` that `how` has, in a function that is called.
-pub(super) fn tag_of_argument(b: &mut Builder, how: Value, n: u32) -> Value {
-    let all = match n {
-        0 => how,
-        _ => b.ins().ushr_imm_u(how, i64::from(8 * n)),
-    };
-    let tag = b.ins().ireduce(types::I8, all);
-    match CALLED >> (8 * n) & 0xFF {
-        0 => tag,
-        // The byte of the last one says too that the function is called.
-        is => b.ins().bxor_imm_s(tag, i64::from(is as i8)),
+/// A call from one body into the one at `body`, which is of a function: what it `is_called` with
+/// ([`how`]), the words of its first arguments, and what it has further on than this body has
+/// it.
+pub(super) struct Goes<'a> {
+    pub(super) body: Value,
+    pub(super) is_called: Value,
+    pub(super) words: &'a [Value],
+    /// Its registers, by bytes.
+    pub(super) registers: i64,
+    /// Its record, by how many.
+    pub(super) records: i64,
+    /// The steps: this body has taken so many ahead.
+    pub(super) steps: i64,
+}
+
+impl Goes<'_> {
+    /// The call is made, by a body that has what bodies have in common in these variables: its
+    /// record is written, and the function has what it was given. What the function gave comes
+    /// back, and the steps that are left are the variable's.
+    pub(super) fn into(self, b: &mut Builder, common: [Variable; COMMON]) -> Vec<Value> {
+        let record = self.records * FRAME;
+        let further = [0, self.registers, self.steps, record].map(|n| n as i32);
+        let common_words = common.map(|var| b.use_var(var));
+        let left = match self.steps {
+            0 => common_words[COMMON_STEPS],
+            n => b.ins().iadd_imm_s(common_words[COMMON_STEPS], n),
+        };
+        let own = common_words[COMMON_RECORD];
+        b.ins()
+            .store(self.is_called, own, record as i32 + FRAME_HOW);
+        b.ins().store(left, own, record as i32 + FRAME_ENTERED);
+        let sig = body_signature(self.words.len()).called_further_on(further);
+        let sig = b.import_signature(sig);
+        let args = [&common_words[..], self.words].concat();
+        let gave = b.ins().call_indirect(sig, self.body, &args);
+        b.def_var(common[COMMON_STEPS], gave[GIVES + COMMON_STEPS]);
+        gave
     }
 }
 
-/// The word that a call made at `pc` is entered with, of a function that is given values
+/// The resume index that a body was entered at, which came where the frame is otherwise.
+pub(super) fn entered_at(b: &mut Builder, frame: Variable) -> Value {
+    let at = b.use_var(frame);
+    b.ins().ireduce(types::I32, at)
+}
+
+/// The tag of argument `n` that the `record` of the call has. The runtime writes something
+/// else there once it has seen the record.
+pub(super) fn tag_of_argument(b: &mut Builder, record: Value, n: u32) -> Value {
+    b.ins().load(types::I8, record, FRAME_HOW + n as i32)
+}
+
+/// What the record of a call made at `pc` says, of a function that is given values
 /// of these tags: of the first four, in their order.
 pub(super) fn how(b: &mut Builder, pc: u32, tags: &[Tag]) -> Value {
-    let (mut known, mut all) = (u64::from(NEW | pc) << MARKS | u64::from(CALLED), None);
+    let (mut known, mut all) = (u64::from(NEW | pc) << MARKS, None);
     for (at, tag) in (0..).step_by(8).zip(tags) {
         match *tag {
             Tag::Known(tag) => known |= u64::from(tag) << at,
@@ -148,9 +208,37 @@ struct Handed {
     from: Option<u32>,
 }
 
-/// The body comes back with this and no result: a stop, or [`REFUSED`].
-pub(super) fn comes_back(b: &mut Builder, what: Value) {
-    b.ins().return_(&[what, what]);
+/// The body comes back with this and no result: a stop, with as many steps left as its variable
+/// says.
+pub(super) fn comes_back(b: &mut Builder, [ctx, left]: [Variable; 2], what: Value) {
+    let (ctx, left) = (b.use_var(ctx), b.use_var(left));
+    b.ins().hand_back(left, ctx);
+    let nothing = b.ins().iconst(types::I64, 0);
+    b.ins().return_(&[what, nothing]);
+}
+
+/// The body does nothing with what it was given, and says so: [`REFUSED`].
+pub(super) fn refuses(b: &mut Builder, common: [Variable; 2]) {
+    let what = b.ins().iconst(types::I64, REFUSED as i64);
+    comes_back(b, common, what);
+}
+
+/// A body that this one called came back with a stop, and the runtime is about to be asked to
+/// carry the call on: it finds in the context whose record it is, so many behind this one's
+/// own, and the steps that are left, with those that this body has taken `ahead`.
+pub(super) fn stopped_at(
+    b: &mut Builder,
+    [ctx, left, own]: [Variable; 3],
+    (records, ahead): (i64, i64),
+) {
+    let [ctx, left, own] = [ctx, left, own].map(|var| b.use_var(var));
+    let its = b.ins().iadd_imm_s(own, records * FRAME);
+    let left = match ahead {
+        0 => left,
+        n => b.ins().iadd_imm_s(left, n),
+    };
+    b.ins().store(its, ctx, CTX_TOP);
+    b.ins().store(left, ctx, CTX_STEPS_LEFT);
 }
 
 /// The tag of the result of a call whose body came back with `what`.
@@ -281,14 +369,13 @@ struct Making {
 /// named in an instruction.
 pub(super) const TOO_HIGH: &str = "a function's number is too high for its row";
 
-/// How a body is entered by another one: the function's number, how many
-/// registers it takes with those of its calls in place, and how deep those nest.
+/// How a body is entered by another one: the function's number, how many registers of
+/// its own it has, and how deep its calls in place nest.
 #[derive(Clone, Copy)]
 pub(super) struct Door {
     func: u32,
     arity: u32,
     regs: u32,
-    all_regs: u32,
     deep: u32,
     /// How many variables it captures.
     captures: u32,
@@ -309,7 +396,6 @@ impl Door {
             func,
             arity: u32::from(f.arity),
             regs: f.reg_count,
-            all_regs: one.map_or(f.reg_count, |one| one.f.reg_count.max(f.reg_count)),
             deep: depths.into_iter().max().unwrap_or(0),
             captures: f.upvalues.len() as u32,
         }
@@ -322,55 +408,41 @@ impl Door {
         self.regs
     }
 
-    /// The record of a call of this function, whose body was entered with `how`: to
-    /// `refused` where there is no room for it. It gives the steps that are left.
-    pub(super) fn record(
+    /// The call of this function begins that `record` is of: to `refused` where so many may
+    /// not nest.
+    pub(super) fn begins(
         &self,
         b: &mut Builder,
         ctx: Value,
-        r0: Value,
-        how: Value,
+        record: Value,
         rows: Value,
         refused: Block,
-    ) -> Result<Value, String> {
-        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-        let new = b.ins().iadd_imm_s(top, FRAME);
-        // Room for the frames too that the runtime may have to make of the calls in
-        // place.
+    ) -> Result<(), String> {
+        // And the frames that the runtime may have to make of the calls in place.
         let last = match self.deep {
-            0 => new,
-            deep => b.ins().iadd_imm_s(new, FRAME * i64::from(deep)),
+            0 => record,
+            deep => b.ins().iadd_imm_s(record, FRAME * i64::from(deep)),
         };
         let top_end = b.ins().load(ADDRESS, ctx, CTX_TOP_END);
         let fits = b.ins().icmp(IntCC::UnsignedLessThan, last, top_end);
-        let (on, has_room) = (b.create_block(), b.create_block());
+        let on = b.create_block();
         b.ins().brif(fits, on, refused);
         b.switch_to_block(on);
-        let end = i64::from(self.all_regs) * value::SIZE as i64;
-        let end = b.ins().iadd_imm_s(r0, end);
-        let regs_end = b.ins().load(ADDRESS, ctx, CTX_REGS_END);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
-        b.ins().brif(fits, has_room, refused);
-        b.switch_to_block(has_room);
-        let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
-        b.ins().store(how, new, FRAME_HOW);
-        b.ins().store(steps, new, FRAME_ENTERED);
-        b.ins().store(new, ctx, CTX_TOP);
         let calls = row(self.func, ROW_CALLS).ok_or(TOO_HIGH)?;
         let so_far = b.ins().load(types::I64, rows, calls);
         let more = b.ins().iadd_imm_s(so_far, 1);
         b.ins().store(more, rows, calls);
-        Ok(steps)
+        Ok(())
     }
 
     /// The closure that the function was called through, if it captured something: in the
     /// register below its own. Where the runtime calls it on a frame that is there
     /// already, nothing says that it lies there, and the context has it.
-    pub(super) fn closure(b: &mut Builder, ctx: Value, r0: Value, how: Value) -> Value {
+    pub(super) fn closure(b: &mut Builder, (ctx, r0, record): (Value, Value, Value)) -> Value {
         let closure = b.declare_var(ADDRESS);
         let (ours, its, on) = (b.create_block(), b.create_block(), b.create_block());
         b.set_cold_block(ours);
-        let marks = b.ins().ushr_imm_u(how, i64::from(MARKS));
+        let marks = b.ins().load(types::I32, record, FRAME_MARKS);
         b.ins().brif(marks, its, ours);
         b.switch_to_block(ours);
         let given = b.ins().load(ADDRESS, ctx, CTX_SLOTS);
@@ -385,13 +457,9 @@ impl Door {
         b.use_var(closure)
     }
 
-    /// The call is over, and gives this: its record goes, and the caller finds its
-    /// registers.
-    pub(super) fn is_over(b: &mut Builder, ctx: Value, frame: Value, (tag, bits): (Tag, Value)) {
-        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-        let callers = b.ins().iadd_imm_s(top, -FRAME);
-        b.ins().store(callers, ctx, CTX_TOP);
-        b.ins().store(frame, ctx, CTX_FRAME);
+    /// The function is over with so many steps `left`, and gives this.
+    pub(super) fn is_over(b: &mut Builder, (ctx, left): (Value, Value), (tag, bits): (Tag, Value)) {
+        b.ins().hand_back(left, ctx);
         let what = match tag {
             Tag::Known(tag) => {
                 let what = RETURNED + u64::from(tag);
@@ -418,42 +486,17 @@ impl Emit<'_> {
         params: &[Value],
         first: Block,
     ) -> Result<(), String> {
-        let (how, r0) = (params[1], params[2]);
         let refused = b.create_block();
         b.set_cold_block(refused);
-        let ctx = b.use_var(self.ctx);
-        // Room for the call, and for the frames the runtime may have to make of
-        // the ones in place.
-        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-        let new = b.ins().iadd_imm_s(top, FRAME);
-        let last = match door.deep {
-            0 => new,
-            deep => b.ins().iadd_imm_s(new, FRAME * i64::from(deep)),
-        };
-        let top_end = b.ins().load(ADDRESS, ctx, CTX_TOP_END);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThan, last, top_end);
-        self.only_if(b, fits, refused);
-        let end = b.ins().iadd_imm_s(r0, i64::from(Self::slot(door.all_regs)));
-        let regs_end = b.ins().load(ADDRESS, ctx, CTX_REGS_END);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
-        self.only_if(b, fits, refused);
-        // The record, and one call more.
-        let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
-        b.ins().store(how, new, FRAME_HOW);
-        b.ins().store(steps, new, FRAME_ENTERED);
-        b.ins().store(new, ctx, CTX_TOP);
-        let calls = row(door.func, ROW_CALLS).ok_or(TOO_HIGH)?;
+        let (ctx, record) = (b.use_var(self.ctx), b.use_var(self.record));
         let functions = match self.table.rows {
             Some(rows) => b.use_var(rows),
             None => b.ins().load(ADDRESS, ctx, CTX_FUNCTIONS),
         };
-        let so_far = b.ins().load(types::I64, functions, calls);
-        let more = b.ins().iadd_imm_s(so_far, 1);
-        b.ins().store(more, functions, calls);
-        b.def_var(self.frame, r0);
-        b.def_var(self.steps, steps);
+        door.begins(b, ctx, record, functions, refused)?;
+        b.ins().store(record, ctx, CTX_TOP);
         for (r, bits) in (0..door.arity).zip(&params[WORDS..]) {
-            let tag = tag_of_argument(b, how, r);
+            let tag = tag_of_argument(b, record, r);
             self.share_any(b, tag, *bits);
             self.takes(b, r, tag, *bits);
         }
@@ -461,11 +504,10 @@ impl Emit<'_> {
         for r in door.arity..door.regs {
             self.store(b, r, Opd::Null);
         }
-        self.finds_what_it_captured(b, door, params);
+        self.finds_what_it_captured(b, door);
         b.ins().jump(first, &[]);
         b.switch_to_block(refused);
-        let bits = b.ins().iconst(types::I64, REFUSED as i64);
-        comes_back(b, bits);
+        refuses(b, [self.ctx, self.steps]);
         Ok(())
     }
 
@@ -473,7 +515,7 @@ impl Emit<'_> {
     /// or writes: found in the closure that it was called through. (A body that was
     /// entered at a resume point asks the runtime, since nobody says where the
     /// closure is then: [`Emit::captured`].)
-    fn finds_what_it_captured(&mut self, b: &mut Builder, door: Door, params: &[Value]) {
+    fn finds_what_it_captured(&mut self, b: &mut Builder, door: Door) {
         let own = |((closure, up), slot): (&(Option<u32>, u32), &Slot)| {
             (closure.is_none() && *up < door.captures).then_some((*up, *slot))
         };
@@ -481,7 +523,8 @@ impl Emit<'_> {
         if wanted.is_empty() {
             return;
         }
-        let closure = Door::closure(b, params[0], params[2], params[1]);
+        let common = [self.ctx, self.frame, self.record].map(|var| b.use_var(var));
+        let closure = Door::closure(b, common.into());
         // One variable lies in the closure, and several where it says.
         let (all, at) = match door.captures {
             1 => (closure, CAPTURED as i32),
@@ -502,9 +545,9 @@ impl Emit<'_> {
     }
 
     /// The address of the body that the call `d` enters: from the row of the
-    /// function it names, or of the one the value in `R(A)` is of. To `other`
-    /// where the runtime has to make the call: there is no body to enter, or
-    /// the value is no function of this program that takes these arguments.
+    /// function it names, or of the one the value in `R(A)` is of. Where there is no
+    /// body to enter that is code that refuses the call. To `other`
+    /// where the value is no function of this program that takes these arguments.
     fn body_to_enter(
         &mut self,
         b: &mut Builder,
@@ -526,8 +569,6 @@ impl Emit<'_> {
                 return self.body_of_a_value(b, held, d.b_u, other);
             }
         };
-        let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
-        self.only_if(b, is_open, other);
         Ok(body)
     }
 
@@ -552,10 +593,7 @@ impl Emit<'_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, arity, i64::from(arguments));
         self.only_if(b, takes, other);
-        let body = b.ins().load(ADDRESS, row, ROW_CODE);
-        let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
-        self.only_if(b, is_open, other);
-        Ok(body)
+        Ok(b.ins().load(ADDRESS, row, ROW_CODE))
     }
 
     /// `callf A, B, K`, and `call A, B, 0`: of a function whose body this one
@@ -603,14 +641,6 @@ impl Emit<'_> {
         self.only_if(b, is_function, call.runtimes);
         let held = b.ins().load(types::I64, at, value::PAYLOAD as i32);
         let body = self.body_of_a_value(b, held, args.len() as u32, call.runtimes)?;
-        // The body looks whether there is room for its registers. These are
-        // written before that.
-        let (frame, ctx) = (b.use_var(self.frame), b.use_var(self.ctx));
-        let behind = i64::from(Self::slot(above + 1 + args.len() as u32));
-        let end = b.ins().iadd_imm_s(frame, behind);
-        let regs_end = b.ins().load(ADDRESS, ctx, CTX_REGS_END);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
-        self.only_if(b, fits, call.runtimes);
         self.share(b, held);
         self.lies_ready(b, d.pc, above);
         self.takes(b, above, tag, held);
@@ -846,30 +876,28 @@ impl Emit<'_> {
     ) -> Result<(), String> {
         let (pc, next, on) = (call.pc, call.next, call.on);
         let deep = call.around.len() as i64;
-        let ctx = b.use_var(self.ctx);
         if deep != 0 {
             self.has_room_for(b, deep as u32, call.runtimes);
         }
-        if deep != 0 {
-            let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-            let steps = b.use_var(self.steps);
-            for (n, pc) in (1..).zip(&call.around) {
-                let marks = b.ins().iconst(types::I32, i64::from(NEW | IN_PLACE | pc));
-                b.ins().store(marks, top, n * FRAME as i32 + FRAME_MARKS);
-                b.ins().store(steps, top, n * FRAME as i32 + FRAME_ENTERED);
-            }
-            let last = b.ins().iadd_imm_s(top, deep * FRAME);
-            b.ins().store(last, ctx, CTX_TOP);
+        let (own, steps) = (b.use_var(self.record), b.use_var(self.steps));
+        for (n, pc) in (1..).zip(&call.around) {
+            let marks = b.ins().iconst(types::I32, i64::from(NEW | IN_PLACE | pc));
+            b.ins().store(marks, own, n * FRAME as i32 + FRAME_MARKS);
+            b.ins().store(steps, own, n * FRAME as i32 + FRAME_ENTERED);
         }
         let handed = self.hands_over(b, pc, (below + 1, arguments));
-        let frame = b.use_var(self.frame);
-        let first = i64::from(Self::slot(below + 1));
-        let r0 = b.ins().iadd_imm_s(frame, first);
         let tags: Vec<Tag> = handed.iter().map(|of| of.tag).collect();
-        let mut args = vec![ctx, how(b, call.own, &tags), r0];
-        args.extend(handed.iter().map(|of| of.bits));
-        let sig = b.import_signature(body_signature(handed.len()));
-        let gave = b.ins().call_indirect(sig, body, &args);
+        let how = how(b, call.own, &tags);
+        let words: Vec<Value> = handed.iter().map(|of| of.bits).collect();
+        let goes = Goes {
+            body,
+            is_called: how,
+            words: &words,
+            registers: i64::from(Self::slot(below + 1)),
+            records: deep + 1,
+            steps: 0,
+        };
+        let gave = goes.into(b, [self.ctx, self.frame, self.steps, self.record]);
         let (given, result) = (gave[0], gave[1]);
         // Nothing the caller saw stands: the function may have changed it.
         self.forget_views(b);
@@ -881,12 +909,7 @@ impl Emit<'_> {
         b.ins().brif(returned, back, aside);
 
         b.switch_to_block(back);
-        self.is_back_from(b, deep);
-        let theirs = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        let frame = b.ins().iadd_imm_s(theirs, -first);
-        b.def_var(self.frame, frame);
-        let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
-        b.def_var(self.steps, steps);
+        self.is_innermost(b);
         self.lets_go_of(b, &handed);
         // The function's own value lies there, where it was called through one.
         if below != to {
@@ -907,6 +930,7 @@ impl Emit<'_> {
         b.switch_to_block(begun);
         // It has a holder of its own for whatever it reads again.
         self.lets_go_of(b, &handed);
+        stopped_at(b, [self.ctx, self.steps, self.record], (deep + 1, 0));
         let stop = self.helper(b, HLP_CARRY, self.carry_sig, &[given]);
         self.reload_context(b);
         // Where that is no way on, the stop is one of the call's function. What
@@ -915,7 +939,6 @@ impl Emit<'_> {
         self.hand_back_with(b, stop, (pc, next), &[(next, on)], Some(on), &[])?;
 
         b.switch_to_block(refused);
-        self.is_back_from(b, deep);
         for of in &handed {
             if let (Tag::Is(tag), Some(r)) = (of.tag, of.from) {
                 self.takes(b, r, tag, of.bits);
@@ -935,27 +958,15 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// The records of `deep` calls in place are taken away: the context says
-    /// where the innermost of them is. (After `carry` the runtime has done it.)
-    fn is_back_from(&mut self, b: &mut Builder, deep: i64) {
-        if deep != 0 {
-            let ctx = b.use_var(self.ctx);
-            let last = b.ins().load(ADDRESS, ctx, CTX_TOP);
-            let own = b.ins().iadd_imm_s(last, -deep * FRAME);
-            b.ins().store(own, ctx, CTX_TOP);
-        }
+    /// The function's own record is the innermost again, whatever a function that has returned
+    /// said. (After `carry` the runtime has done it.)
+    fn is_innermost(&mut self, b: &mut Builder) {
+        let (ctx, own) = (b.use_var(self.ctx), b.use_var(self.record));
+        b.ins().store(own, ctx, CTX_TOP);
     }
 
-    /// `ret A`: where another body called the function, that one gets the result, and
-    /// the call is over. Where the VM entered it, the return is the VM's.
+    /// `ret A`: whoever called the function gets the result, and the call is over.
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) {
-        let (ours, theirs) = (b.create_block(), b.create_block());
-        let by_a_body = b.ins().icmp_imm_s(IntCC::SignedLessThan, self.at, 0);
-        b.ins().brif(by_a_body, ours, theirs);
-        b.switch_to_block(theirs);
-        self.leave(b, d.pc);
-
-        b.switch_to_block(ours);
         self.deliver_all(b, d.pc);
         // The result moves, with the holder that it has here.
         let result = self.hands_over(b, d.pc, (d.a, 1));
@@ -964,18 +975,16 @@ impl Emit<'_> {
         };
         // And whatever the others have goes now, for whoever is called there next.
         self.lie_empty(b, 0..self.flow.reg_count);
-        self.flush_steps(b);
-        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
-        Door::is_over(b, ctx, frame, (tag, bits));
+        let common = [self.ctx, self.steps].map(|var| b.use_var(var));
+        Door::is_over(b, common.into(), (tag, bits));
         self.filled = true;
     }
 
     /// Whether there is room for `deep` calls more, one in the other: `short`
     /// where there may be not.
     pub(super) fn has_room_for(&mut self, b: &mut Builder, deep: u32, short: Block) {
-        let ctx = b.use_var(self.ctx);
-        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-        let last = b.ins().iadd_imm_s(top, FRAME * i64::from(deep));
+        let (ctx, own) = (b.use_var(self.ctx), b.use_var(self.record));
+        let last = b.ins().iadd_imm_s(own, FRAME * i64::from(deep));
         let end = b.ins().load(ADDRESS, ctx, CTX_TOP_END);
         let fits = b.ins().icmp(IntCC::UnsignedLessThan, last, end);
         self.only_if(b, fits, short);
