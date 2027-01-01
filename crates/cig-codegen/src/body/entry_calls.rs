@@ -17,7 +17,7 @@ const RESULT: i32 = CTX_SLOTS + 8 * cig_native::MAX_ARGS as i32;
 const FRAME_BITS: i64 = cig_native::layout::FRAME_SIZE.trailing_zeros() as i64;
 const _: () = {
     assert!(CTX_DEPTH_LEFT == 8);
-    assert!(CTX_SLOTS == 112);
+    assert!(CTX_SLOTS == 104);
     assert!(ROW_TAKES == 36);
     assert!(ROW_ENTRY == 40);
     assert!(1 << FRAME_BITS == cig_native::layout::FRAME_SIZE);

@@ -5,7 +5,7 @@
 //! byte, machine code takes it from the runtime's row of texts of one character, and asks
 //! for nothing. Everything else is the runtime's.
 
-use super::called::{apart, Bodies, PLENTY};
+use super::called::{apart, Bodies, PLENTY, REGISTERS};
 use super::*;
 use cig_native::text::Text;
 
@@ -242,7 +242,7 @@ fn a_copy_of_a_new_text_has_a_holder_in_a_loop() {
     for mode in MODES {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let given = Value::str("é");
-        let mut regs = vec![Value::Null; PLENTY.regs];
+        let mut regs = vec![Value::Null; REGISTERS];
         (regs[0], regs[1]) = (list_of(ints(&[1])), Value::str("a"));
         let mut host = Recording {
             called_at: 9,

@@ -484,7 +484,7 @@ A third build, `loops`, has what the program that ships has, and is
 audited as the others are: where the runtime may come into any loop, a
 loop's head never knows enough to be wrong about it.
 
-**From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
+**From a profile** (`DIFF_PROFILE=seen,lies,each,plan,marks,some,part`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or
 index instruction that saw one type an operand for that type alone,
 behind a test ([decision 0010](decisions/0010-guesses-in-the-generator.md)).
@@ -583,6 +583,13 @@ from the plan's, and one that left nothing out must be it byte for
 byte. A build with everything left out is the stage b program again
 and is not made; the scripts with a build in which something was left
 out and something kept have a floor (`some`).
+
+`DIFF_PROFILE=part` is the build from the recorded profile without a
+third of its sites, as if no run had come to those instructions. A
+script's own runs come to all that the next one does, in the suite. With
+other data the next run goes where none has been, and there the build
+goes by the text or by nothing, next to code that goes by what the runs
+met. The sites are chosen by the script's name, so a run repeats.
 The program that runs is then made once more by an analysis that lies
 (`cig_codegen::misled`): two of three kinds of value it names are others, and
 most field instructions are told a literal that made some other map. All it says

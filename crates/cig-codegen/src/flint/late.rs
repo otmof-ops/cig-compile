@@ -140,7 +140,13 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
             }
         })
     };
-    let chosen = chosen(&mut f, &ways, &mut steps, &mut types, &mut filled);
+    let chosen = chosen(
+        &mut f,
+        &ways,
+        &mut steps,
+        (&mut types, &mut constants),
+        &mut filled,
+    );
     let ways = match chosen {
         0 => ways,
         _ => anew(&steps),
