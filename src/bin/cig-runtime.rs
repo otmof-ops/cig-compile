@@ -344,6 +344,8 @@ cig_copy::take!();
 #[cfg(target_env = "musl")]
 cig_copy::take_compare!();
 cigscript::begins_at_once!();
+cigscript::unwinds_quietly!();
+cig_cold::take!();
 
 /// The process ends as `cig`'s does, at once: with what it holds, which the system takes back
 /// in one go.

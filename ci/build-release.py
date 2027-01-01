@@ -11,8 +11,12 @@ In between it
 1. builds the two with counters, and a runtime for the programs they make, in target/counting;
 2. trains them: they compile every script of the repository, for both processors, by the plan's rule and with a body
    for every function;
-3. builds them again from those counts;
-4. holds the result to a compiler that has none of it: the same scripts give the same machine code.
+3. builds them again from those counts, and links them with the functions that a compile comes to side by side
+   (ci/compile_first.py);
+4. holds the result to a compiler that has none of it: the same scripts give the same machine code;
+5. where they were linked so, packs the names of their functions (cig's scripts/pack_names.py) and then the code that
+   no run of the training came to (its scripts/pack_cold.py), asks the packed compiler everything once more, and has both
+   crash, to see that a report names the function it happened in and nothing is said beside it.
 
 TARGET has to be one that this machine can run. It needs the toolchain's `llvm-tools` component, and adds it with rustup
 where it is missing. A target that can't be built from a profile (PLAIN) is built without one. cig is built so since its
@@ -24,7 +28,6 @@ import hashlib
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +46,13 @@ WAYS = [("x86-64", []), ("aarch64", []), ("x86-64", ["--rule", "every"]), ("aarc
 # Targets that rustc links at a fixed address, though their code may lie anywhere: ci/static-pie.sh links these.
 FIXED = ["aarch64-unknown-linux-musl"]
 
+# Targets whose linker is told what a compile comes to: ci/compile_first.py runs the program to see it, which takes one
+# that this machine can run, and a linker that reads a script. There the blocks that the training never ran go into
+# sections of their own as well. Without the second flag LLVM goes by a percentile of all counts, and splits off what
+# each compile runs once, since that's nothing beside an inner loop.
+IN_ORDER = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+SPLIT = ["-Cllvm-args=-enable-split-machine-functions", "-Cllvm-args=-mfs-psi-cutoff=0"]
+
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
     "aarch64-pc-windows-msvc": "llvm-profdata refuses what is counted there: the linker puts zeros before the names of "
@@ -58,24 +68,17 @@ def fail(text):
     sys.exit(f"build-release: {text}")
 
 
-def rustc(*args):
-    return subprocess.run(["rustc", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+def source_of_cig():
+    """The folder of cig's source that this repository pins, where cargo has it."""
+    args = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    packages = json.loads(subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True).stdout)["packages"]
+    return pathlib.Path(next(p["manifest_path"] for p in packages if p["name"] == "cigscript")).parent
 
 
-def profdata():
-    """The toolchain's own llvm-profdata: it reads what this rustc's build writes."""
-    host = re.search(r"^host: (\S+)$", rustc("-vV"), re.M).group(1)
-    folder = pathlib.Path(rustc("--print", "sysroot").strip(), "lib", "rustlib", host, "bin")
-    for _ in range(2):
-        found = shutil.which("llvm-profdata", path=str(folder))
-        if found:
-            return found
-        subprocess.run(["rustup", "component", "add", "llvm-tools"], cwd=ROOT, check=True)
-    fail(f"no llvm-profdata in {folder}")
-
-
-def build(target, folder, flags, bins):
-    """The programs `bins` for `target`, with rustc's `flags` beside the ones of .cargo/config.toml, by name."""
+def build(target, folder, flags, bins, runtime=None, idle=None):
+    """The programs `bins` for `target`, with rustc's `flags` beside the ones of .cargo/config.toml, by name. With a
+    `runtime` they lie as a compile comes to them, where the target can have that, and what the file `idle` names lies
+    apart from it."""
     env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
     # The C in them neither counts nor is built from the counts. Where the C compiler is a clang, its build hands it
     # rustc's profile flags, and Apple's counts in an older layout: two layouts in one program end in a crash.
@@ -86,6 +89,11 @@ def build(target, folder, flags, bins):
         name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
         env[name] = str(ROOT / "ci" / "static-pie.sh")
+    if runtime and target in IN_ORDER:
+        name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
+        env |= {"COMPILE_FIRST_CC": env.get(name, "cc"), "COMPILE_FIRST_RUNTIME": str(runtime), "CIG_SOURCE": str(source_of_cig())}
+        env["START_FIRST_IDLE"] = str(idle)
+        env[name] = str(ROOT / "ci" / "compile_first.py")
     start = time.time()
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--target", target, "--target-dir", str(folder)]
@@ -154,6 +162,12 @@ class Counts:
                 own.unlink()
             self.runs += len(files)
 
+    def idle(self, pack_cold):
+        """A file with the names of the functions that no run of the training came to, which may be packed."""
+        names = self.folder / "idle.txt"
+        names.write_text("\n".join(pack_cold.idle(self.tool, self.whole, None)) + "\n", encoding="utf-8")
+        return names
+
 
 def train(made, counts):
     start, all_of_them = time.time(), scripts()
@@ -197,13 +211,57 @@ def main():
     if target in PLAIN:
         say(f"no profile for {target}: {PLAIN[target]}")
         return build(target, folder, [], BINS)
-    counts = Counts(profdata(), folder / "counting" / "counts")
+    sys.path.insert(0, str(source_of_cig() / "scripts"))
+    import pack_cold
+    import pack_names
+
+    counts = Counts(pack_names.tool("llvm-profdata", ROOT), folder / "counting" / "counts")
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     counting = build(target, folder / "counting", [generate], [*BINS, "cig-runtime"])
     train(counting, counts)
-    made = build(target, folder, [f"-Cprofile-use={counts.whole.as_posix()}"], BINS)
+    split = SPLIT if target in IN_ORDER else []
+    use = [f"-Cprofile-use={counts.whole.as_posix()}", *split]
+    made = build(target, folder, use, BINS, counting["cig-runtime"], counts.idle(pack_cold))
     check(made["cig-cherry"], counting["cig-cherry"])
+    if target in IN_ORDER:
+        in_order(made, counting["cig-runtime"])
+        for path in made.values():
+            say(pack_names.pack(path, ROOT))
+            say(pack_cold.pack(path))
+        # Each answer again, from programs that have to unpack what they come to.
+        check(made["cig-cherry"], counting["cig-cherry"])
+        crashes(made)
+
+
+def in_order(made, runtime):
+    """What a compile comes to lies together, or there is no release."""
+    os.environ |= {"COMPILE_FIRST_RUNTIME": str(runtime), "CIG_SOURCE": str(source_of_cig())}
+    sys.path.insert(0, str(ROOT / "ci"))
+    import compile_first
+
+    for name, path in made.items():
+        pieces, functions, size = compile_first.together(name, path)
+        say(f"a compile by {name} comes to {functions} functions, {size / 1e6:.1f} MB, in {pieces} pieces of 64 KB")
+        if pieces > compile_first.PIECES:
+            fail(f"that is more than {compile_first.PIECES}: the linker did not take the order of ci/compile_first.py")
+
+
+def crashes(made):
+    """A program that crashes says so itself and nobody else says a word. cigcompile writes a report, which begins with
+    the function that it happened in."""
+    with tempfile.TemporaryDirectory(prefix="cigcompile-build-") as home:
+        for name, path in made.items():
+            env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin", "CIG_SEAL_KEY": "file", "CIG_INTERNAL_PANIC": name}
+            ran = subprocess.run([str(path), "--version"], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=env)
+            said = ran.stderr.decode(errors="replace")
+            if said.count(f"deliberate test panic (CIG_INTERNAL_PANIC={name})") != 1 or "libunwind" in said:
+                fail(f"{name} crashes and says {said}")
+        reports = [json.loads(p.read_text("utf-8")) for p in pathlib.Path(home).rglob("ashtray/*.json")]
+        frames = [report["backtrace"] for report in reports]
+        if len(frames) != 1 or not frames[0] or "cigcompile::run" not in frames[0][0]:
+            fail(f"a crash in cigcompile's `run` is reported as {frames}")
+    say("a crash names the function it happened in")
 
 
 if __name__ == "__main__":

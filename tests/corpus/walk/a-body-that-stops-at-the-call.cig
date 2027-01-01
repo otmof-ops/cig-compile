@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# Machine code may have to stop right in front of a call that it has in place. Then the bytecode makes the call,
+# and wants the function that the call is handed. Nobody has made one.
+#
+# It comes to that behind a call that began in machine code and ended on the bytecode, as one does that catches
+# an error in there. The list that it gave back lies where the call left it, and nowhere else, in the register
+# that the next call's function goes into.
+
+pull first(xs, f) {
+  for x in xs { if f(x) { snuff x } }
+  snuff null
+}
+pull mapped(f, xs) {
+  roll all = []
+  for x in xs { all.push(f(x)) }
+  snuff all
+}
+pull fold(xs, from, f) {
+  roll t = from
+  for x in xs { t = f(t, x) }
+  snuff t
+}
+pull first_of(o, f) { snuff first(o.items, f) }
+pull safe(x) {
+  try { if x == 1 { cough "one" } } ashtray e { snuff -1 }
+  snuff x
+}
+
+# The second function writes to what it captured.
+pull writes(l, n) {
+  roll t = 0
+  roll w = null
+  stick o = {a: 0}
+  for i in 0..n {
+    stick k = pack(x) {
+      t = safe(x) + i
+      snuff x
+    }
+    w = mapped(k, [t, t])
+    first(l, pack(x) { o.a += x })
+  }
+  snuff [t, w, o]
+}
+exhale writes([1, 4, 2], 14)
+
+# It captured nothing, and the walk ends early.
+pull finds(l, n) {
+  roll t = 0
+  roll w = null
+  roll v = null
+  for i in 0..n {
+    stick k = pack(x) {
+      t = safe(x) + i
+      snuff [x, t]
+    }
+    w = mapped(k, [t, t])
+    v = first(l, pack(x) => x > 3)
+  }
+  snuff [t, w, v]
+}
+exhale finds([1, 4, 2], 9)
+
+# It's handed on once more, and changes the list that the walk is over.
+pull handed_on(o, n) {
+  roll t = 0
+  roll w = null
+  for i in 0..n {
+    stick k = pack(x) {
+      t = safe(x) + i
+      snuff x
+    }
+    w = mapped(k, [t, t])
+    first_of(o, pack(x) { o.items[0] = x + w.len() })
+  }
+  snuff [t, w, o]
+}
+exhale handed_on({items: [1, 4, 2]}, 14)
+
+# It raises, and the function around catches that.
+pull raises(l, n) {
+  roll t = 0
+  roll w = null
+  roll said = []
+  for i in 0..n {
+    stick k = pack(x) {
+      t = safe(x) + i
+      snuff x
+    }
+    try {
+      w = mapped(k, [t, t])
+      first(l, pack(x) { if x == 4 { cough "at ${i}" } })
+    } ashtray e { said.push("${e.message}, ${e.line}") }
+  }
+  snuff [t, w, said.len(), said[-1]]
+}
+exhale raises([1, 4, 2], 11)
+
+# Two calls, one in front of the other.
+pull one_for_another(l, n) {
+  roll t = 0
+  roll w = null
+  roll v = 0
+  for i in 0..n {
+    stick k = pack(x) {
+      t = safe(x) + i
+      snuff x
+    }
+    w = mapped(k, [t, t])
+    v = fold(l, fold(l, i, pack(a, x) => a + x), pack(a, x) => a * 2 + x)
+  }
+  snuff [t, w, v]
+}
+exhale one_for_another([1, 4, 2], 12)

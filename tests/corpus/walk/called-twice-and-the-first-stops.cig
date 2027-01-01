@@ -1,0 +1,57 @@
+# A function is handed over and called twice, and everybody knows which one it is. So machine code
+# asks nobody, and reads the register that it lies in for nothing. If the first call stops in the
+# middle, the bytecode goes on behind it, and copies the function from there for the second one.
+pull deep(n) {
+  if n < 1 { snuff 1 }
+  snuff deep(n - 1) + n
+}
+pull some(y) {
+  roll t = 0
+  for k in 0..3 { t += y }
+  if y % 7 == 6 { cough "no ${y}" }
+  snuff t + deep(y % 4)
+}
+pull with_a_try(g, xs, n) {
+  roll out = []
+  for i in 0..n {
+    roll a = null
+    try { a = g(xs) } ashtray e { a = e.message }
+    stick b = g([i])
+    out = [a, b]
+  }
+  snuff out
+}
+pull mapped(m) {
+  roll last = null
+  for i in 0..m {
+    last = with_a_try(pack(l) => l.map(pack(x) => some(x)), [i % 9, i % 5], 3)
+    if i % 6 == 0 { exhale i, last }
+  }
+  snuff last
+}
+exhale mapped(40)
+
+pull twice(g, xs) {
+  roll n = 0
+  try { n = g(xs) } ashtray e { n = 0 - 1 }
+  snuff n * 10 + g([1, 2])
+}
+pull kept(m) {
+  roll all = []
+  for i in 0..m { all.push(twice(pack(l) => l.filter(pack(x) => some(x) != 7).len(), [i % 9, 3])) }
+  snuff all
+}
+exhale kept(12)
+
+# In one statement, where both can stop.
+pull added(g, xs) {
+  snuff g(xs) + g(xs)
+}
+pull both(m) {
+  roll all = []
+  for i in 0..m {
+    try { all.push(added(pack(l) => l.map(pack(x) => some(x))[0], [i % 9])) } ashtray e { all.push(e.message) }
+  }
+  snuff all
+}
+exhale both(12)

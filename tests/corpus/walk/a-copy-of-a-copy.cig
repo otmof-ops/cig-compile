@@ -1,0 +1,116 @@
+# A variable that a function inside writes to has a cell in the bytecode. Where such a one is an argument, it's read into a
+# register of the call's first, and that one is copied to where the argument goes. If the argument in front of it is a function
+# that nobody makes, whoever leaves the machine code there does both copies again, and nobody has the register in between yet.
+pull each(xs, f) {
+  for x in xs { f(x) }
+}
+pull each_of(o, f) { each(o.l, f) }
+# What the second argument behind the function is for: nothing, or it's called, given back, compared, put away.
+pull leaves_it(xs, f, g) {
+  for x in xs { f(x) }
+}
+pull calls_it(xs, f, g) {
+  roll n = 0
+  for x in xs { n += f(x) + g(x) }
+  snuff n
+}
+pull gives_it(xs, f, g) {
+  for x in xs { f(x) }
+  snuff g
+}
+pull compares_it(xs, f, g) {
+  roll n = 0
+  for x in xs { if f(x) == g or g == null { n += 1 } }
+  snuff n
+}
+pull puts_it_away(xs, f, g, to) {
+  for x in xs { f(x) }
+  to.push({g: g, n: to.len()})
+  snuff to.len()
+}
+pull folded(xs, f, from) {
+  roll a = from
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull one(x) { snuff x + 1 }
+
+# A variable that has a function, which the function in front of it has read, and then it gets another one.
+pull functions(l, n) {
+  roll t = 0
+  roll all = []
+  roll k = one
+  for i in 0..n {
+    each_of({l: l}, pack(x) { t += k(x) })
+    k = pack(x) => x * 2
+    leaves_it(l, pack(x) { t += x }, k)
+    t += calls_it(l, pack(x) => x - i, k)
+    stick same = gives_it(l, pack(x) { t += 1 }, k)
+    if same == k { t += same(i) }
+    t += compares_it(l, pack(x) => k, k)
+    t += puts_it_away(l, pack(x) { t += x }, k, all)
+    k = one
+    leaves_it(l, pack(x) { k = pack(y) => y + x }, k)
+    t += k(i)
+  }
+  snuff [t, all.len(), all[0].g(4), k(1)]
+}
+exhale functions([1, 2, 3], 4), functions([5], 1)
+
+# The same of one that has a number, a text or a list: the value that a sum begins with, say.
+pull values(xs, n) {
+  roll t = 0
+  roll s = "<"
+  roll o = [0]
+  for i in 0..n {
+    each(xs, pack(x) { t += x
+      s += "."
+      o = [x, t] })
+    t = folded(xs, pack(a, x) => a + x * i, t)
+    s = folded(xs, pack(a, x) { t += 1
+      snuff a + "${x}" }, s)
+    o = folded(xs, pack(a, x) => [x, a.len()], o)
+    leaves_it(o, pack(x) { o = [x] }, o)
+    leaves_it(xs, pack(x) { t += x }, t)
+  }
+  snuff [t, s.len(), o]
+}
+exhale values([1, 2, 3], 5), values([], 2), values([7], 1)
+
+# Two of them behind one function, and a walk of `map`'s over one.
+pull both(xs, f, g, h) {
+  roll n = 0
+  for x in xs { n += f(x) }
+  snuff [n, g, h]
+}
+pull more(n) {
+  roll a = 1
+  roll b = [1, 2]
+  roll c = []
+  for i in 0..n {
+    each(b, pack(x) { a += x
+      if b.len() < 5 { b = b + [a] } })
+    c = both(b, pack(x) => x + a, b, a)
+    c.push(b.map(pack(x) => x * a).len())
+    c.push(b.filter(pack(x) { a += 1
+      snuff x > a }).len())
+  }
+  snuff [a, b, c]
+}
+exhale more(3), more(1)
+
+# In a function that goes in place itself, and with an error in the middle that the one around catches.
+pull inside(xs, k) {
+  roll t = k
+  each(xs, pack(x) { t += x })
+  snuff folded(xs, pack(a, x) { if x == 3 { cough "three" }
+    snuff a + x }, t)
+}
+pull around(xs, n) {
+  roll all = []
+  for i in 0..n {
+    try { all.push(inside(xs, i)) } ashtray e { all.push(e.message) }
+  }
+  snuff all
+}
+exhale around([1, 2], 3), around([1, 3, 2], 2)

@@ -180,6 +180,8 @@ pub(super) struct Regions {
     pub all: Vec<Region>,
     /// The blocks laid out first of the loops that have none inside.
     pub inner: Vec<Block>,
+    /// For each variable whether it has its register together with another one in some loop.
+    shares: Vec<bool>,
 }
 
 /// Variables that have one register in a loop, because never two of them are
@@ -272,6 +274,12 @@ impl Regions {
         Regions::with(f, known, machine, false)
     }
 
+    /// Whether the variable has its register together with another one in some loop. Then its life
+    /// is what [`Known::lives`] says, and nothing is in its place that isn't known there.
+    pub fn shares(&self, var: Variable) -> bool {
+        self.shares[var.index()]
+    }
+
     fn with(f: &Function, known: &Known, machine: &Machine, shared: bool) -> Regions {
         let mut of = vec![0; f.blocks()];
         // Region 0 is no loop, but the loops outermost lie in it.
@@ -310,6 +318,7 @@ impl Regions {
             all: vec![Region::default(); loops.len()],
             of,
             inner: inner.collect(),
+            shares: vec![false; f.variables().len()],
         };
         this.give_out(f, known, &loops, machine, shared);
         for region in &mut this.all {
@@ -318,7 +327,14 @@ impl Regions {
                 region.shared |= once & 1 << r;
                 once |= 1 << r;
             }
+            for (var, _) in region.kept.iter().filter(|(_, r)| region.shares(*r)) {
+                this.shares[var.index()] = true;
+            }
         }
+        debug_assert!(
+            shared || !this.shares.contains(&true),
+            "two variables have one register where each is to have its own"
+        );
         if this.all.iter().any(|region| !region.kept.is_empty()) {
             this.cold_ones(f, known, &around);
             this.find_stale(f, known);
@@ -1301,6 +1317,59 @@ pub(super) mod tests {
         let (has, sums) = a_loop_of_a_body(6, true);
         assert_eq!(has, common);
         assert_eq!(sums, [Some(1), None, None, None, None, None]);
+    }
+
+    /// What a body is given lies in the place of the variable that all of them have for it, from the
+    /// first step on and for as long as it's used: also where the variable has another word by
+    /// then that nobody has asked for yet. So no variable that is written meanwhile has its
+    /// register.
+    #[test]
+    fn what_a_body_is_given_is_in_its_variables_place() {
+        let mut b = Builder::new(Signature::of_a_body(0));
+        let [entry, turn, on, out] = [(); 4].map(|()| b.create_block());
+        let params = b.take_params(entry);
+        b.switch_to_block(entry);
+        let common = [0, 1, 2, 3].map(|n: usize| {
+            let ty = b.type_of(params[n]);
+            let var = b.declare_var(ty);
+            b.def_var(var, params[n]);
+            var
+        });
+        b.have_in_common(common);
+        let steps = common[COMMON_STEPS];
+        let [count, sum, other] = [(); 3].map(|()| b.declare_var(types::I64));
+        let nine = b.ins().iconst(types::I64, 9);
+        b.def_var(count, nine);
+        b.def_var(sum, nine);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let k = b.use_var(count);
+        let v = b.ins().imul_imm_s(k, 31);
+        b.def_var(other, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        // Here somebody asks for what the steps were when the function began, and nobody for what
+        // they are: they get that behind it.
+        let v = b.use_var(other);
+        let v = b.ins().iadd(v, params[COMMON_STEPS]);
+        let so_far = b.use_var(sum);
+        let v = b.ins().iadd(so_far, v);
+        b.def_var(sum, v);
+        b.def_var(steps, v);
+        let less = b.ins().iadd_imm_s(k, -1);
+        b.def_var(count, less);
+        b.ins().brif(less, turn, out);
+        b.switch_to_block(out);
+        let v = b.use_var(steps);
+        b.ins().return_(&[v, v]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        let known = known(&f);
+        assert!(known.lives(&f, |_| true).meet(steps, other));
+        let regions = Regions::of(&f, &known, &crate::flint::emit::MACHINE);
+        let own = &regions.all[regions.of[turn.index()]];
+        assert!(own.register(other).is_some(), "{own:?}");
+        assert_ne!(own.register(other), own.register(steps), "{own:?}");
     }
 
     /// What is known of a function as it is.

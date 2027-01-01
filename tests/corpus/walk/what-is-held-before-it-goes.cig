@@ -1,0 +1,25 @@
+# `x` is lent from inside of `y`, and nobody has `y` but the field of `z`. So `x` needs a holder of its own before that field gets
+# something else. On a way that is seldom taken `y` is read out of `keep` as well, and that mustn't keep the other way from
+# seeing it in time. A body that only finds out when `y` goes leaves for the bytecode, turn after turn, and then nobody comes
+# back to it. What a script prints doesn't show that. `tests/steps.tsv` does, by the steps and by who was closed.
+
+pull made(n) { snuff {n: 1, f: {n: n, l: [n, n + 1]}} }
+pull inner(z, keep, rare) {
+  stick y = z.f
+  stick x = y.l
+  if rare {
+    keep[0] = y
+    stick w = keep[0]
+    snuff w.n
+  }
+  z.f = null
+  stick others = [{n: 1000, l: [1, 2]}, {n: 2000, l: [3, 4]}]
+  snuff x[1] + others[0].n
+}
+pull all(n) {
+  roll t = 0
+  stick keep = [null]
+  for i in 0..n { t += inner(made(i), keep, i % 64 == 63) }
+  snuff t
+}
+exhale all(2000)
