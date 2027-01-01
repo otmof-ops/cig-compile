@@ -111,6 +111,13 @@ pub trait Backend: Sync {
         1
     }
 
+    /// Whether what bodies have in common has registers of its own, the same ones in every body
+    /// ([`Signature::of_a_body`](crate::ir::Signature::of_a_body)). Without them a body is given it
+    /// as any function its arguments, and whoever calls has its own all along.
+    fn keeps_the_common(&self) -> bool {
+        false
+    }
+
     /// The code of `f`, by the system's convention, or by the one its
     /// signature asks for. An error is a defect: of `f`, or of the back end.
     fn compile(&self, f: &Function) -> Result<Made, String>;

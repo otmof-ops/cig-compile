@@ -171,6 +171,10 @@ pub(super) struct Given<'a> {
     pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+    /// What bodies have in common stays in its registers over a call, so that a body which
+    /// audits itself has something to ask there
+    /// ([`Backend::keeps_the_common`](crate::backend::Backend::keeps_the_common)).
+    pub(super) keeps_the_common: bool,
 }
 
 /// By register, where it's read by an instruction that has a record of it, with the kinds that

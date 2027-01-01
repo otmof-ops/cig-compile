@@ -29,7 +29,8 @@ impl Walk<'_> {
             }
             self.stops(b, Stop::At, exit.pc);
         }
-        for (older, end) in std::mem::take(&mut self.tails) {
+        // (To let go of something asks the runtime, and an audit may find a defect behind that.)
+        while let Some((older, end)) = self.tails.pop_first() {
             b.switch_to_block(end);
             self.give_up(b, &older);
             let stop = b.use_var(self.stop);
@@ -59,6 +60,12 @@ impl Walk<'_> {
         }
         older.extend(self.waiting.iter().copied().filter(is_left));
         let older: Vec<u32> = older.into_iter().collect();
+        self.ends_with(b, older, stop);
+    }
+
+    /// The body lets go of these registers and comes back with `stop`, where every way does that
+    /// lets go of the same ones.
+    pub(super) fn ends_with(&mut self, b: &mut Builder, older: Vec<u32>, stop: Value) {
         b.def_var(self.stop, stop);
         let end = *self.tails.entry(older).or_insert_with(|| {
             let end = b.create_block();

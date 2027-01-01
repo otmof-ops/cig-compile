@@ -26,21 +26,22 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        self.comes_back(b, bits);
+        // (One way back for all of them: a function that audits itself has thousands.)
+        self.ends_with(b, Vec::new(), bits);
         b.switch_to_block(on);
     }
 
     /// In a build that audits, in front of the call of a body: what bodies have `common` lies in
     /// the machine's own frame too from here on, whatever becomes of the registers for it. And
     /// the context says of the call which registers it has and which record, so many bytes and so
-    /// many records further on.
+    /// many records further on. (A back end without registers for it leaves nothing to ask.)
     pub(super) fn lends_in_common(
         &mut self,
         b: &mut Builder,
         common: [Variable; COMMON],
         (registers, records): (i64, i64),
     ) -> Option<Slot> {
-        self.g.audits.then(|| {
+        (self.g.audits && self.g.keeps_the_common).then(|| {
             let slot = b.create_slot(8 * COMMON as u32);
             for (at, var) in (0..).step_by(8).zip(common) {
                 let v = b.use_var(var);

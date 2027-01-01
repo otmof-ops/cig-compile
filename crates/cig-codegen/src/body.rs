@@ -392,6 +392,11 @@ impl Mode {
 /// ([`crate::backend::Backend::compile_to_keep`]); what was refused follows.
 pub const SECOND_WAY: &str = "made the second way, each variable with a register of its own";
 
+/// The same where the body isn't made from a picture of its frame, as nearly every one is
+/// ([`Mode::Walked`]): the walk refused the function, or the back end what the walk had made of
+/// it, or that took more than a body may. Why follows.
+pub const OLDER_WAY: &str = "made the older way, with no picture of its frame";
+
 /// One function's outcome: whether it got a body, and how big that body
 /// is; or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,8 +425,8 @@ pub struct BodyOutcome {
     /// where one left, a closed point's region compiled with no guess
     /// or left to the interpreter, every guess after two lost builds.
     /// And a clause that begins with [`SECOND_WAY`] where the body was made
-    /// the back end's plainer way. Empty with no profile and no such body,
-    /// and where no mark took anything.
+    /// the back end's plainer way, or with [`OLDER_WAY`]. Empty with no profile
+    /// and no such body, and where no mark took anything.
     pub narrowed: Vec<String>,
     /// The pcs of the calls that are written in place in the body, ascending:
     /// a small function's machine code where its `callf` was
@@ -2348,7 +2353,16 @@ fn classes(
 enum NoBody {
     /// The function stays with the bytecode, for this reason.
     Left(String),
-    /// What was made of it is wrong, in a build that audits itself.
+    /// What was made of it is wrong, in a build that audits itself or in one that stops at
+    /// whatever is given up ([`refusals_are_errors`]).
+    Refused(String),
+}
+
+/// Why there is no body of the walk's.
+enum GivenUp {
+    /// It would take more than a body may, and nothing is wrong with it.
+    TooMuch(String),
+    /// The walk refused the function, or the back end what the walk had made of it.
     Refused(String),
 }
 
@@ -2965,7 +2979,7 @@ fn compile_one(
     // they hold. Such a function is made the other way, as is one that the back end
     // refuses.
     let walk = |audits: bool| {
-        let made = walked(&walk::Given {
+        let func = walked(&walk::Given {
             seen: None,
             f,
             flow,
@@ -2997,21 +3011,28 @@ fn compile_one(
             loaded: &OnceCell::new(),
             due: &OnceCell::new(),
             audits,
-        });
-        match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {
-            Some(Ok(it)) if it.0.frame_bytes <= cig_native::MAX_BODY_FRAME => Ok(Some(it)),
-            Some(Err(why)) if audits => Err(NoBody::Refused(why)),
-            _ => Ok(None),
+            keeps_the_common: target.back_end.keeps_the_common(),
+        })?;
+        let made = made_of(&func).map_err(GivenUp::Refused)?;
+        match made.0.frame_bytes {
+            n if n <= cig_native::MAX_BODY_FRAME => Ok(made),
+            n => Err(GivenUp::TooMuch(format!("its frame would take {n} bytes"))),
         }
     };
     let mut made = None;
     if walks {
-        made = walk(audits)?;
-        // What looks at the picture takes room too, much more than the body itself.
-        // Where there isn't so much the function is made as it ships: not looked at,
-        // and still by its picture.
-        if made.is_none() && audits {
-            made = walk(false)?;
+        let by_walk = match walk(audits) {
+            // What looks at the picture takes room too, much more than the body itself.
+            // Where there isn't so much the function is made as it ships: not looked at,
+            // and still by its picture.
+            Err(GivenUp::TooMuch(_)) if audits => walk(false),
+            by_walk => by_walk,
+        };
+        match by_walk {
+            Ok(it) => made = Some(it),
+            Err(GivenUp::Refused(why)) if audits => return Err(NoBody::Refused(why)),
+            Err(GivenUp::Refused(why)) => said.push(is_given_up(OLDER_WAY, &why)?),
+            Err(GivenUp::TooMuch(why)) => said.push(format!("{OLDER_WAY}: {why}")),
         }
         // The other way some of its calls are the runtime's, and that is another plan.
         let is_another = one
@@ -3026,10 +3047,13 @@ fn compile_one(
     let lean = made.as_ref().map(|_| sure).unwrap_or_default();
     let (made, refused) = match made {
         Some(it) => it,
-        None => made_of(&one_by_one()?)?,
+        None => made_of(&one_by_one()?).map_err(|why| match are_refusals_errors() {
+            true => NoBody::Refused(why),
+            false => NoBody::Left(why),
+        })?,
     };
     if let Some(refused) = refused {
-        said.push(format!("{SECOND_WAY}: {refused}"));
+        said.push(is_given_up(SECOND_WAY, &refused)?);
     }
     let Made {
         code,
@@ -3091,15 +3115,35 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
-/// Whether every build stops at a function that the walk refuses, as one that audits itself does.
+/// Whether every build stops at a function that it gives up, as one that audits itself does.
 static REFUSALS_ARE_ERRORS: AtomicBool = AtomicBool::new(false);
 
-/// From here on each build that this process makes stops where the walk refuses a function, and says
-/// why ([`Error::BodyRefused`]). A build that ships makes such a function the older way. That is right
-/// and only slower, so nobody would hear of it. For the test suite; nothing a user can reach calls it.
+/// From here on each build that this process makes stops where the walk refuses a function, or the back
+/// end what the walk had made of it, and says why ([`Error::BodyRefused`]). A build that ships makes
+/// such a function a plainer way. That is right and only slower, and but for the function's line in a
+/// report nobody would hear of it. (One that takes more than a body may is made so as well, and is no
+/// error: the suite has a list of its own.) For the test suite; nothing a user can reach calls it.
 #[doc(hidden)]
 pub fn refusals_are_errors() {
     REFUSALS_ARE_ERRORS.store(true, Ordering::Relaxed);
+}
+
+fn are_refusals_errors() -> bool {
+    #[cfg(all(test, target_os = "linux"))]
+    if second_way::ARE_ERRORS.get() {
+        return true;
+    }
+    REFUSALS_ARE_ERRORS.load(Ordering::Relaxed)
+}
+
+/// The function was given up for this reason and is made another `way`: what its line says of that,
+/// or an error ([`refusals_are_errors`]).
+fn is_given_up(way: &str, why: &str) -> Result<String, NoBody> {
+    let said = format!("{way}: {why}");
+    match are_refusals_errors() {
+        true => Err(NoBody::Refused(said)),
+        false => Ok(said),
+    }
 }
 
 /// What the walk has made in this process, by the functions' names: for tests that look into it.
@@ -3108,14 +3152,13 @@ static WALKED: std::sync::Mutex<Vec<(String, crate::ir::Function)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
-/// code. What was made is held to the IR's laws in every build. One that audits itself says
-/// why there is none for a function that should have one ([`refusals_are_errors`]).
+/// code. What was made is held to the IR's laws in every build.
 ///
 /// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
 /// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
 /// places that have no value of their own. If one does, another walk knows where. So does it
 /// of the loops in which a number was taken for a float, which have two versions then.
-fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
+fn walked(given: &walk::Given<'_>) -> Result<crate::ir::Function, GivenUp> {
     /// How many steps there are for a word of bytecode, at the most in the scripts looked at.
     const STEPS: usize = 32;
     let arguments = usize::from(given.f.arity);
@@ -3151,17 +3194,14 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
             made = through(None, &mut seen);
         }
     }
-    let is_an_error = given.audits || REFUSALS_ARE_ERRORS.load(Ordering::Relaxed);
     #[cfg(test)]
     if let (Ok(f), Ok(mut all)) = (&made, WALKED.lock()) {
         all.push((given.f.name.clone(), f.clone()));
     }
-    match made {
-        Ok(f) => Ok(Some(f)),
-        Err(why) if why == walk::TOO_LONG => Ok(None),
-        Err(why) if is_an_error => Err(format!("the walk of {}: {why}", given.f.name)),
-        Err(_) => Ok(None),
-    }
+    made.map_err(|why| match why == walk::TOO_LONG {
+        true => GivenUp::TooMuch(why),
+        false => GivenUp::Refused(format!("the walk of {}: {why}", given.f.name)),
+    })
 }
 
 /// An operand of an inline form.
@@ -8821,12 +8861,28 @@ mod scratch {
 #[cfg(all(test, target_os = "linux"))]
 mod second_way {
     //! A body that Flint refuses for its shared registers is made
-    //! once more with none shared, and the function's outcome says so.
+    //! once more with none shared. One that it refuses for anything else is made with no picture
+    //! of its frame, if it was made from one. The function's outcome says so either way, and the
+    //! suite, which has such refusals as errors, gets one.
 
-    use super::SECOND_WAY;
+    use super::{OLDER_WAY, SECOND_WAY};
     use crate::backend::{BackEnd, For};
-    use crate::{script_section_from, Mode};
+    use crate::flint::{with_one_given_up, with_variables_together};
+    use crate::{script_section_from, Error, Mode, ScriptSection};
     use cig_native::{Arch, Rule};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Refusals are errors in what this thread makes ([`super::refusals_are_errors`]).
+        pub(super) static ARE_ERRORS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn with_errors<T>(f: impl FnOnce() -> T) -> T {
+        ARE_ERRORS.set(true);
+        let out = f();
+        ARE_ERRORS.set(false);
+        out
+    }
 
     /// A loop whose variables are all asked for at one place.
     const SUMS: &str = "\
@@ -8842,7 +8898,7 @@ pull sums(n) {
 exhale sums(9)
 ";
 
-    fn clauses(arch: Arch) -> Vec<Vec<String>> {
+    fn made(arch: Arch, mode: Mode) -> Result<ScriptSection, Error> {
         let program = cigscript::syntax::parse(SUMS).expect("it parses");
         assert!(cigscript::check::check(&program, &[]).errors.is_empty());
         let level = cigscript::lower::DEFAULT_LEVEL;
@@ -8852,8 +8908,11 @@ exhale sums(9)
             arch,
             by: BackEnd::Flint,
         };
-        let made = script_section_from(&lowered, to, Rule::Every, Mode::Promoted, None);
-        let made = made.unwrap_or_else(|e| panic!("{e}"));
+        script_section_from(&lowered, to, Rule::Every, mode, None)
+    }
+
+    fn clauses(arch: Arch, mode: Mode) -> Vec<Vec<String>> {
+        let made = made(arch, mode).unwrap_or_else(|e| panic!("{e}"));
         assert!(made.bodies.iter().all(|o| o.compiled), "{:?}", made.bodies);
         made.bodies.into_iter().map(|o| o.narrowed).collect()
     }
@@ -8862,16 +8921,60 @@ exhale sums(9)
     fn a_body_made_the_second_way_says_so() {
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let none: Vec<Vec<String>> = vec![Vec::new(); 2];
-            assert_eq!(clauses(arch), none, "{arch:?}: the first way");
+            for mode in [Mode::Promoted, Mode::Walked, Mode::WalkedAudited] {
+                assert_eq!(clauses(arch, mode), none, "{arch:?}: the first way");
+            }
             // The defect is planted: variables share a register whether
             // their lives meet or not, and the emitter refuses the loop.
-            let said = crate::flint::with_variables_together(|| clauses(arch));
+            let said = with_variables_together(|| clauses(arch, Mode::Promoted));
             let second: Vec<&String> = said.iter().flatten().collect();
             assert!(!second.is_empty(), "{arch:?}: {said:?}");
             for clause in second {
                 let what = clause.strip_prefix(SECOND_WAY).expect("the second way");
                 assert!(what.contains("two variables in one register: "), "{clause}");
             }
+        }
+    }
+
+    #[test]
+    fn a_body_made_the_older_way_says_so() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            // The first function that is made: the back end refuses it, and not what comes next,
+            // which is the same function with no picture.
+            let said = with_one_given_up(|| clauses(arch, Mode::Walked)).concat();
+            assert_eq!(said.len(), 1, "{arch:?}: {said:?}");
+            let what = said[0].strip_prefix(OLDER_WAY).expect("the older way");
+            assert!(what.contains("an instruction has every register"), "{what}");
+        }
+    }
+
+    /// Where refusals are errors nothing is made in place of what was given up.
+    #[test]
+    fn what_is_given_up_is_an_error_to_the_suite() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            for mode in [Mode::Walked, Mode::WalkedAudited] {
+                assert!(with_errors(|| made(arch, mode)).is_ok(), "{arch:?}");
+            }
+            let stops = |planted: Result<ScriptSection, Error>, way: &str, why: &str| {
+                let stops = planted.err().map(|e| e.to_string()).unwrap_or_default();
+                let is = stops.contains("is refused") && stops.contains(way);
+                assert!(is && stops.contains(why), "{arch:?}, {way}: {stops:?}");
+            };
+            let every = "an instruction has every register";
+            let one = || with_one_given_up(|| made(arch, Mode::Walked));
+            stops(with_errors(one), OLDER_WAY, every);
+            // A build that audits itself stops there anyway.
+            stops(
+                with_one_given_up(|| made(arch, Mode::WalkedAudited)),
+                "",
+                every,
+            );
+            let two = || with_variables_together(|| made(arch, Mode::Walked));
+            stops(
+                with_errors(two),
+                SECOND_WAY,
+                "two variables in one register",
+            );
         }
     }
 }

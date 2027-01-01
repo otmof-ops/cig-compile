@@ -755,6 +755,11 @@ function gets a body it writes nothing at all.
   function with registers that variables share, and made it once more
   with none shared. The code is right and its loops are slower; the
   refusal is a defect of the back end, and `<what>` is what to report.
+- Or with `; made the older way, with no picture of its frame: <what>`.
+  That is as right, and slower wherever the function goes. Where `<what>`
+  is that it takes too many steps, or how many bytes its frame would have,
+  the function is longer than what a body may take. Anything else is a
+  defect to report.
 
 With no profile, a body here is, byte for byte, the body `cigcompile
 build --stage c` makes of the same module. Bodies are all `bodies`
