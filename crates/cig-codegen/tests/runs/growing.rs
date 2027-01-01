@@ -341,6 +341,7 @@ fn pushes() -> Module {
 
 /// A list without room gets some, once, and the item goes to where the items lie then. The body
 /// puts it there: nothing else is asked of the runtime, and no register goes to the frame for it.
+/// (Nobody can say what such a list has. So it's a list of values, or is made one there.)
 #[test]
 fn a_list_gets_an_item_whether_there_is_room_or_not() {
     let m = pushes();
@@ -363,7 +364,7 @@ fn a_list_gets_an_item_whether_there_is_room_or_not() {
                     let held = holders_of(&v);
                     let mut frame = vec![xs.clone(), v.clone(), Value::Null, Value::Null];
                     let mut host = Recording::default();
-                    ROOM_MADE.set(0);
+                    MADE_PLAIN.with_borrow_mut(Vec::clear);
                     let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
                     assert_eq!(stop, Stop::At(7), "{said}");
                     assert!(
@@ -373,12 +374,15 @@ fn a_list_gets_an_item_whether_there_is_room_or_not() {
                             && host.again_calls.is_empty(),
                         "{said}"
                     );
-                    // There's room for four at the least, or for as many again.
-                    let asked = match room - n {
-                        0 | 1 => 1,
+                    // There's room for four at the least, or for as many again. (Of one that
+                    // has none nobody knows what its memory is for.)
+                    let asked = match (n, room - n) {
+                        (0, 1) => 2,
+                        (0, _) | (_, 0 | 1) => 1,
                         _ => 0,
                     };
-                    assert_eq!(ROOM_MADE.get(), asked, "{said}");
+                    let made = MADE_PLAIN.with_borrow(Clone::clone);
+                    assert_eq!(made, vec![1; asked], "{said}");
                     let now = elements(&xs);
                     assert_eq!(now[..n], was[..], "{said}");
                     assert_eq!(now[n..], [v.repr(), v.repr()], "{said}");

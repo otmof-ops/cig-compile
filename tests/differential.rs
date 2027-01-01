@@ -92,6 +92,10 @@
 //! everything left out is the stage b program again and is not made;
 //! the scripts with a build that left something out and kept something
 //! have a floor (`some`).
+//! `part` is the recorded profile without a third of its sites, as if no
+//! run had come to those instructions ([`profiled::of_a_part`]). There a
+//! build goes by what the text says, or by nothing, and everywhere else by
+//! what the runs met. The two meet in every script.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -217,6 +221,8 @@ mod called;
 mod fenced;
 #[path = "differential/fields.rs"]
 mod fields;
+#[path = "differential/flat.rs"]
+mod flat;
 #[path = "differential/gaining.rs"]
 mod gaining;
 #[path = "differential/gen.rs"]
@@ -687,6 +693,9 @@ struct Profiled {
     some_left: usize,
     some_mixed: usize,
     some_builds: usize,
+    /// The scripts whose build from a profile without a third of its sites
+    /// (`DIFF_PROFILE=part`) is not the recorded profile's.
+    of_a_part: usize,
 }
 
 impl Profiled {
@@ -694,6 +703,7 @@ impl Profiled {
         self.some_left += later.some_left;
         self.some_mixed += later.some_mixed;
         self.some_builds += later.some_builds;
+        self.of_a_part += later.of_a_part;
         self.marks += later.marks;
         self.marked_builds += later.marked_builds;
         self.marked += later.marked;
@@ -1098,6 +1108,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::ToldRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose lists have items of one kind ([`flat`]):
+    // DIFF_FLAT_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_FLAT_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::FlatRandom(seed.wrapping_add(k)));
         }
     }
     // Random programs over tables of numbers ([`grids`]):
@@ -1694,6 +1714,19 @@ fn suite() {
             );
         }
     }
+    if from_profiles.contains(&profiled::Side::Part) {
+        println!(
+            "  from a profile without a third of its sites: {} scripts whose build is not the recorded profile's",
+            tally.profiled.of_a_part
+        );
+        // One script at the least, so that a side that leaves nothing out does not pass for a run.
+        if profiles_floored && tally.profiled_own.of_a_part == 0 {
+            tally.failed.push(
+                "no script of the suite's own had a build changed by what its profile is without (DIFF_PROFILE=part)"
+                    .to_string(),
+            );
+        }
+    }
     if from_profiles.contains(&profiled::Side::Marks) {
         println!(
             "  from a profile with marks: {} marks in all, {} builds, and {} scripts whose build is not the recorded profile's",
@@ -1922,6 +1955,8 @@ enum Job {
     MovedRandom(u64),
     /// `DIFF_TOLD_RANDOM`'s program of this seed.
     ToldRandom(u64),
+    /// `DIFF_FLAT_RANDOM`'s program of this seed.
+    FlatRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
     /// `DIFF_TREES_RANDOM`'s program of this seed.
@@ -2066,6 +2101,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = told::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::FlatRandom(seed) => {
+            let family = (
+                "program of lists of one kind",
+                flat::random_case as MakeCase,
+            );
+            let stmts = flat::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::GridsRandom(seed) => {
             let family = ("program over tables", grids::random_case as MakeCase);
             let stmts = grids::program(seed);
@@ -2138,6 +2181,20 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
 /// The case of a random program: its seed and its statements.
 type MakeCase = fn(u64, &[String]) -> Case;
 
+/// How many steps a random program has. Nobody knows of one whether it ends, and one whose loops make
+/// longer what they go over ends in hours. With the ten million steps that any script has, such a
+/// one was still running on the tree-walker when its three minutes were over, and the job had
+/// half an hour less for the others.
+const RANDOM_STEPS: &str = "1000000";
+
+/// The case that `case_of` makes of a program, with [`RANDOM_STEPS`].
+fn random_program(case_of: MakeCase, seed: u64, stmts: &[String]) -> Case {
+    let mut case = case_of(seed, stmts);
+    let steps = case.env.entry("CIG_MAX_STEPS".to_string());
+    steps.or_insert_with(|| RANDOM_STEPS.to_string());
+    case
+}
+
 /// One random program, `stmts`, of a family (what the log calls it, and how
 /// a program of it is a case, which names it too). One that differs is
 /// shrunk to the fewest statements that still differ.
@@ -2150,7 +2207,7 @@ fn run_random(
     (what, case_of): (&str, MakeCase),
     tally: &mut Tally,
 ) {
-    let case = case_of(seed, &stmts);
+    let case = random_program(case_of, seed, &stmts);
     if !case.script.contains(filter) {
         return;
     }
@@ -3568,6 +3625,10 @@ fn the_builds_from_a_profile(
         let lying;
         let (from, section) = match side {
             profiled::Side::Seen => (&seen, truthful(&mut from_seen)?),
+            profiled::Side::Part => {
+                lying = profiled::of_a_part(&seen, profiled::seed_of(&case.script));
+                (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
+            }
             _ => {
                 lying = profiled::lying(&seen, &parsed);
                 (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
@@ -3583,6 +3644,9 @@ fn the_builds_from_a_profile(
                 counts.in_place_by_plan = calls(cig_native::Rule::Loops);
                 counts.with_calls = usize::from(counts.in_place > 0);
                 counts.with_calls_by_plan = usize::from(counts.in_place_by_plan > 0);
+            }
+            profiled::Side::Part => {
+                counts.of_a_part += usize::from(section != truthful(&mut from_seen)?);
             }
             _ => counts.lied += changed,
         }
@@ -3775,7 +3839,12 @@ fn shrink(
         let mut candidate = stmts.clone();
         candidate.remove(k);
         let mut t = tally.beside();
-        run_case(tools, src, &case_of(seed, &candidate), &mut t);
+        run_case(
+            tools,
+            src,
+            &random_program(case_of, seed, &candidate),
+            &mut t,
+        );
         if !t.failed.is_empty() {
             stmts = candidate;
         }
@@ -4824,6 +4893,7 @@ fn generated(case: &Case) -> bool {
         "lenders-random/",
         "moved-random/",
         "told-random/",
+        "flat-random/",
         "grids-random/",
         "trees-random/",
         "turning-random/",

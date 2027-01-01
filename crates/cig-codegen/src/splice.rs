@@ -192,6 +192,8 @@ pub(crate) enum Part {
     Gives { filters: bool },
     /// The `mov` of the list that was made to where the call leaves it.
     Made,
+    /// The `mov` of a copy of the list to where the walk has it. The copy lies as the list does.
+    Copied,
     /// The `jmp` to what comes behind the call. Nobody reads the registers from `behind` on any
     /// more, and here a body can leave again: what they have goes.
     Ends { behind: u32 },
@@ -610,6 +612,15 @@ impl<'m> Bares<'m> {
         }
     }
 
+    /// Whether a function may be called from inside of `func` where that is in place: by an
+    /// instruction of its own, or by the function that a builtin's walk in it has in place. The
+    /// runtime makes frames of all calls around the one that is made, and that one may be `deep`.
+    fn may_call(&self, func: u32, deep: usize) -> bool {
+        let mut walks = self.handed.range((func, 0)..=(func, u32::MAX));
+        self.at(func).is_none_or(|bare| bare.calls)
+            || walks.any(|(_, of)| deep == 0 || self.may_call(of.func, deep - 1))
+    }
+
     /// Function `func` calls one that a map has, under a name of the runtime's.
     pub(crate) fn is_known_to_call(&mut self, func: u32) {
         if let Some(Some(bare)) = self.bare.get_mut(func as usize) {
@@ -929,7 +940,7 @@ pub(crate) struct Call {
     /// It is a `callf`, which names its function.
     by_index: bool,
     /// The runtime reads the function of a frame of it from the register below its first:
-    /// it's called through a value, and captured something or calls others.
+    /// it's called through a value, and captured something or calls others ([`Bares::may_call`]).
     is_read: bool,
     /// Only the short way of its function is there ([`Short`]), and the call behind it.
     pub(crate) is_short: bool,
@@ -985,8 +996,9 @@ pub(crate) struct Spliced {
     seldom: BTreeSet<u32>,
     /// Where the short way of a call goes on behind that call ([`Short`]).
     backs: BTreeSet<u32>,
-    /// The parts of builtins' walks, by their pcs.
-    parts: BTreeMap<u32, Part>,
+    /// The parts of builtins' walks, by their pcs, with the pc that the builtin's call has in the
+    /// function it's in.
+    parts: BTreeMap<u32, (Part, u32)>,
     /// The registers that the runtime reads if it goes on at a pc, beside those that are read
     /// from there on.
     wants: BTreeMap<u32, Vec<u32>>,
@@ -1092,7 +1104,13 @@ impl Spliced {
 
     /// What the instruction at `pc` does of a builtin's walk.
     pub(crate) fn part(&self, pc: u32) -> Option<Part> {
-        self.parts.get(&pc).copied()
+        self.parts.get(&pc).map(|(part, _)| *part)
+    }
+
+    /// Where the call is whose walk the instruction at `pc` is a part of, in the function that call
+    /// is in. (Whoever goes on there may have something to do in front of it: [`At::pc`].)
+    pub(crate) fn walks_for(&self, pc: u32) -> Option<u32> {
+        self.parts.get(&pc).map(|(_, call)| *call)
     }
 
     /// The registers that the runtime reads if it goes on at `pc`, though nothing here does:
@@ -1433,7 +1451,9 @@ struct Splicer<'a, 'm> {
     /// The parts of walks, by their items; the items nobody else can go on at; the registers
     /// that a `ret` reads which is no instruction any more; and the first instruction of a
     /// function that has its argument from another register, with the two.
-    parts: BTreeMap<usize, Part>,
+    parts: BTreeMap<usize, (Part, u32)>,
+    /// Where the call is whose walk is being written.
+    walks_for: u32,
     sealed: BTreeSet<usize>,
     returns: BTreeMap<usize, u32>,
     begins: BTreeMap<usize, Lent>,
@@ -1492,6 +1512,7 @@ pub(crate) fn splice(
         nested: 0,
         caught: BTreeMap::new(),
         parts: BTreeMap::new(),
+        walks_for: 0,
         sealed: BTreeSet::new(),
         returns: BTreeMap::new(),
         begins: BTreeMap::new(),
@@ -1821,7 +1842,8 @@ impl Splicer<'_, '_> {
         let each = || funcs.iter().filter_map(|func| bares.at(*func));
         let reads = |p: u32| each().all(|bare| bare.lendable.get(p as usize) == Some(&true));
         let lendable = (0..d.b_u).filter(|p| reads(*p)).map(Some);
-        let function = (!each().any(|bare| bare.calls)).then_some(None);
+        let is_read = funcs.iter().any(|func| bares.may_call(*func, DEEP));
+        let function = (!is_read).then_some(None);
         let lendable: Vec<Option<u32>> = function.into_iter().chain(lendable).collect();
         let each = match targets.contains(&d.pc) {
             true => Vec::new(),
@@ -1904,7 +1926,7 @@ impl Splicer<'_, '_> {
     /// One more item at `at`, which is `part` of a walk.
     fn adds(&mut self, at: At, op: Op, (a, b): (u32, u32), to: Option<Place>, part: Option<Part>) {
         if let Some(part) = part {
-            self.parts.insert(self.items.len(), part);
+            self.parts.insert(self.items.len(), (part, self.walks_for));
         }
         self.items.push(Item {
             at,
@@ -1996,6 +2018,7 @@ impl Splicer<'_, '_> {
             (BETWEEN, self.between)
         });
         let (list, item) = (behind + WALK_MADE, behind + WALK_ITEM);
+        self.walks_for = d.pc;
         self.adds(
             at,
             Op::TEST,
@@ -2087,6 +2110,7 @@ impl Splicer<'_, '_> {
         };
         self.taken = taken;
         self.write_in(d, &there, around)?;
+        self.walks_for = d.pc;
         self.starts.insert(end, self.items.len());
         self.sealed.insert(self.items.len());
         self.adds(at, Op::MOV, (call, list), None, Some(Part::Made));
@@ -2151,7 +2175,7 @@ impl Splicer<'_, '_> {
         self.adds(at, Op::APPENDLIST, (copy, of(WALK_ITEM)), None, Some(gives));
         self.adds(at, Op::JMP, (0, 0), Some(again), None);
         self.starts.insert(end, self.items.len());
-        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Made));
+        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Copied));
     }
 
     /// The `ret` `d` of call `within`, which a builtin makes in its `walk`: what it gives goes
@@ -2250,7 +2274,9 @@ impl Splicer<'_, '_> {
             first,
             regs: f.reg_count,
             by_index,
-            is_read: !by_index && walk.is_none() && (bare.captures || bare.calls),
+            is_read: !by_index
+                && walk.is_none()
+                && (bare.captures || self.bares.may_call(placed.func, DEEP)),
             is_short,
             walk,
             turns: bare.turns,

@@ -540,7 +540,7 @@ fn between_two_calls_of_a_walk_nobody_comes_in() {
         // Nobody goes on where the walk begins, or where it goes to its next item. Where the
         // function returns the bytecode can: it has its `ret` there.
         match one.part(d.pc) {
-            Some(Part::Makes { .. } | Part::Next { .. } | Part::Made) => {
+            Some(Part::Makes { .. } | Part::Next { .. } | Part::Made | Part::Copied) => {
                 assert!(one.is_sealed(d.pc), "pc {}", d.pc);
             }
             Some(
@@ -784,6 +784,50 @@ fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
         let written = same_through(&source, &["early", "none", "apart"], taken);
         // And with it in the top level's `try`.
         assert_eq!(written, 4, "both calls of `with`, for {taken}");
+    }
+}
+
+/// The runtime makes a frame of every call around the one that machine code makes, and it finds the
+/// function of a call through a value in the register that the call has it in. So the function stays
+/// there wherever something in it calls another: its own instructions do, or the function that a
+/// builtin's walk in it has in place does, however deep that lies.
+#[test]
+fn a_call_through_a_value_has_its_function_where_a_frame_of_it_is_made() {
+    let later =
+        "pull later(v) {\n  LONG\n  snuff v\n}\n".replace("LONG", &"v = v + 1\n".repeat(90));
+    for (walks, has_calls) in [
+        ("xs.map(pack(x) => later(x))", true),
+        ("xs.filter(pack(x) => later(x) > 9)", true),
+        ("xs.map(pack(x) => [x].map(pack(y) => later(y)))", true),
+        ("xs.map(pack(x) => x * 2)", false),
+        ("later(xs[0])", true),
+        ("xs[0]", false),
+    ] {
+        let source = format!(
+            "{later}pull goes(xs) {{\n  snuff {walks}\n}}\npull with(f, xs) {{\n  snuff f(xs)\n}}\nstick of = {{f: goes}}\nexhale with(of.f, [7, 8])\n"
+        );
+        let module = module(&source);
+        let functions = functions(&module);
+        let number = |name: &str| functions.iter().position(|f| f.name == name).expect(name) as u32;
+        let (goes, with) = (number("goes"), number("with"));
+        let (_, code) = decode_table(&functions[with as usize].instrs).expect("it decodes");
+        let mut calls = code.into_iter().flatten().filter(|d| d.op == Op::CALL);
+        let call = calls.next().expect("a call through a value");
+        let bares = Bares::of(&functions, [((with, call.pc), vec![goes])].into_iter());
+        let one =
+            splice(&bares, with, &BTreeSet::from([call.pc]), &NONE).expect("it goes in place");
+        let around: BTreeSet<u32> = one
+            .instructions()
+            .filter(|(_, at)| at.within != 0)
+            .flat_map(|(pc, _)| one.functions_around(pc))
+            .collect();
+        let want: BTreeSet<u32> = has_calls.then_some(call.a).into_iter().collect();
+        assert_eq!(around, want, "{walks}");
+        // It's written there: nobody is lent it from elsewhere.
+        assert!(
+            !has_calls || lent(&one).iter().all(|(to, _)| *to != call.a),
+            "{walks}"
+        );
     }
 }
 

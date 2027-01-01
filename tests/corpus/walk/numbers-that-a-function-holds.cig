@@ -1,0 +1,57 @@
+# A list of numbers has them as such, also while a function holds it. Its owner changes it and the
+# function reads that, and the other way round. An item of another kind makes it a list of values,
+# for whoever holds it.
+pull both_ways(n, odd) {
+  roll all = []
+  for i in 0..n {
+    stick xs = [i, i + 1]
+    stick sum = pack() => xs[0] + xs[-1] + xs.len()
+    stick adds = pack(v) => xs.push(v)
+    xs.push(i * 2)
+    roll s = sum()
+    adds(7)
+    s += sum()
+    if i % 50 == 49 { xs[0] = odd }
+    s += sum()
+    if i % 80 == 79 { adds("text") }
+    all.push([s, xs.len(), xs[0], xs[-1]])
+  }
+  snuff all
+}
+stick ints = both_ways(400, 3)
+stick floats = both_ways(400, 0.5)
+exhale ints.len(), ints[0], ints[49], ints[79], ints[399]
+exhale floats[49], floats[50], floats[79], floats[399]
+
+# One that ran empty while a function held it, and one that a function made and gave away.
+pull stack() {
+  stick xs = []
+  snuff {put: pack(v) => xs.push(v), take: pack() => xs.pop(), all: pack() => xs}
+}
+pull through(n) {
+  stick s = stack()
+  roll t = 0
+  for i in 0..n {
+    s.put(i)
+    s.put(i + 0.5)
+    t += s.take() + s.take()
+    s.put(true)
+    if s.take() { t += 1 }
+  }
+  s.put("last")
+  snuff [t, s.all()]
+}
+exhale through(300)
+
+# The variable itself is changed, and not only the list.
+pull anew(n) {
+  roll xs = [1.5, 2.5]
+  roll seen = 0.0
+  stick look = pack() => xs[0]
+  for i in 0..n {
+    seen += look()
+    if i % 3 == 0 { xs = [i * 0.5] } else { xs = [i, i] }
+  }
+  snuff [seen, xs, look()]
+}
+exhale anew(200)

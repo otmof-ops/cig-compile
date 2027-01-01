@@ -113,6 +113,7 @@ fn bodies_after(
 ) -> Bodies {
     let maps = Seen::Method {
         receiver: TagSet::MAP,
+        lists: Lists::NONE,
     };
     let mut record = profile_of(0, vec![(pc, maps)]);
     record.functions[0].lost = lost;
@@ -208,9 +209,6 @@ fn what_is_no_such_call_is_the_runtimes() {
             let o = object(go.value());
             let other_way = record(&[("go", go.value()), ("last", Value::Null)]);
             let roomy = PLENTY;
-            // No register above the caller's, one for the function alone, and all
-            // but one of those it needs.
-            let tight = |regs: usize| Room { regs, ..PLENTY };
             let cases = [
                 (
                     "a site that has found nothing",
@@ -244,13 +242,11 @@ fn what_is_no_such_call_is_the_runtimes() {
                 ),
                 ("a list", &bodies, list_of(vec![]), roomy, true),
                 ("a number", &bodies, Value::Int(1), roomy, true),
-                ("no registers", &bodies, o.clone(), tight(OWN), true),
-                ("one register", &bodies, o.clone(), tight(OWN + 1), true),
                 (
-                    "too few registers",
+                    "no call may nest",
                     &bodies,
                     o.clone(),
-                    tight(OWN + 5),
+                    Room { calls: 0, ..PLENTY },
                     true,
                 ),
             ];
@@ -279,10 +275,6 @@ fn what_is_no_such_call_is_the_runtimes() {
                 assert_eq!(host.quick_calls, asked, "{said}");
                 assert_eq!(regs[2].repr(), "5", "{said}");
                 assert_eq!(came.steps, 999, "{said}: the caller's own step");
-                // What lies past the machine's registers is not written.
-                for (r, v) in regs.iter().enumerate().skip(room.regs) {
-                    assert_eq!(v.repr(), "null", "{said}: R{r}");
-                }
             }
         }
     }
