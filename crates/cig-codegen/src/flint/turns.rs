@@ -98,6 +98,24 @@ enum How {
 }
 
 impl Turns<'_> {
+    /// Whether there's a way from `from` back to the loop's first block on which none seldom runs.
+    fn turns_from(&self, from: Block, first: Block) -> bool {
+        let (mut seen, mut open) = (vec![first], vec![first]);
+        while let Some(to) = open.pop() {
+            for way in &self.ways.into[to.index()] {
+                if *way == from {
+                    return !self.f.is_cold(from);
+                }
+                let is_new = !self.f.is_cold(*way) && self.ways.is_in(*way, first);
+                if is_new && !seen.contains(way) {
+                    seen.push(*way);
+                    open.push(*way);
+                }
+            }
+        }
+        false
+    }
+
     fn turn(&mut self, first: Block) -> bool {
         let own = &self.steps[first.index()];
         let Some((Step::End(End::Branch(_, then, other)), _)) = own.last() else {
@@ -107,6 +125,16 @@ impl Turns<'_> {
         let (body, out) = match (stays(*then), stays(*other)) {
             (true, false) => (*then, *other),
             (false, true) => (*other, *then),
+            // The loop may go on where it's left, by a block that seldom runs: a list has its items
+            // another way than they were looked for.
+            (true, true) => match (
+                self.turns_from(*then, first),
+                self.turns_from(*other, first),
+            ) {
+                (true, false) => (*then, *other),
+                (false, true) => (*other, *then),
+                _ => return false,
+            },
             _ => return false,
         };
         let reckons = |(step, _): &&Said| !matches!(step, Step::Read(_));

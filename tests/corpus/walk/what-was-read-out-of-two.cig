@@ -1,0 +1,35 @@
+# `x` hangs on `y`, and `y` is taken out of `z`. Nobody has `y` then but a function of its own, by way of a list that it
+# captured. On a way that ends by itself `y` is read out of `keep` as well. On the other one it doesn't hang on that. When
+# the next function is made there the runtime looks for what holds only itself, so somebody has to hold `x` meanwhile.
+# (See also `what-hangs-on-what-holds-itself`.)
+
+pull made(n) {
+  stick y = {n: n, g: {n: n % 7, l: [n]}, me: null}
+  stick box = [y]
+  y.me = pack() => box[0].n
+  snuff {n: 1, f: y}
+}
+pull reads_on(z, keep, rare) {
+  stick y = z.f
+  stick x = y.g
+  if rare {
+    keep[0] = y
+    stick w = keep[0]
+    snuff w.n
+  }
+  z.f = null
+  stick l = [1, 2]
+  stick add = pack(k) => k + l[0]
+  stick others = [{n: 1000, l: [1, 2]}, {n: 2000, l: [3, 4]}]
+  snuff x.n + x.l[0] + others[0].n + z.n + add(1)
+}
+pull all(n) {
+  roll t = 0
+  stick keep = [null]
+  for i in 0..n {
+    stick z = made(i)
+    t += reads_on(z, keep, i % 4 == 3) + z.n
+  }
+  snuff t + len(keep)
+}
+exhale all(100)

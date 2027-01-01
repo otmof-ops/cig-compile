@@ -688,18 +688,12 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for the registers of a loop, which go by what each block saves with them
-    // (decision 0055): others have them, and the code is as long as it was.
+    // Updated for interface 23, whose number a section has (decision 0057). The code is the same.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 15_989_972_605_754_229_429),
-        (x86_64, BackEnd::Flint, 2960, 12_234_219_862_872_429_148),
-        (
-            aarch64,
-            BackEnd::Cranelift,
-            3216,
-            17_748_271_171_410_897_174,
-        ),
-        (aarch64, BackEnd::Flint, 3304, 2_062_982_723_066_739_503),
+        (x86_64, BackEnd::Cranelift, 3384, 12_483_791_467_041_431_830),
+        (x86_64, BackEnd::Flint, 2928, 17_348_987_114_929_891_644),
+        (aarch64, BackEnd::Cranelift, 3216, 300_485_329_344_403_445),
+        (aarch64, BackEnd::Flint, 3296, 9_037_972_576_639_033_865),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -731,6 +725,30 @@ fn each_native_loop_of_a_runs_code_has_a_way_in_and_a_programs_has_what_the_plan
     // What stands in front of the loops asks the runtime, so nobody comes in at the start.
     let both = "each of its two loops, and the outer one alone";
     assert_eq!((ways(run), ways(program)), (2, 1), "{both}");
+}
+
+/// A function that nobody makes and a variable that has no cell are for a body made from a picture of its
+/// frame, which says so in its rows (decision 0058). The older generator makes every function and every
+/// cell, and has no walk in place that leaves one out.
+#[test]
+fn the_older_generator_makes_every_function_and_every_cell() {
+    use cig_codegen::{script_section, Mode, Rule};
+    use cigscript::cig_native::Placed;
+    let src = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\npull work(xs) {\n  roll t = 0\n  each(xs, pack(x) { t += x })\n  snuff t\n}\nexhale work([1, 2, 3])\n";
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let work = func(&module(src), "work");
+    let left_out = |mode| {
+        let made = script_section(&lowered, Arch::X86_64, Rule::Every, mode).expect("made");
+        let of = made.index[&work];
+        let mut bodies = made.section.bodies.iter();
+        let body = bodies.find(|body| body.func == of).expect("a body");
+        let rows = body.calls.iter();
+        rows.filter(|row| row.within & Placed::LATE != 0).count()
+    };
+    // The function in front of its call and inside of it, and the variable that it shares.
+    assert_eq!(left_out(Mode::Walked), 3);
+    assert_eq!(left_out(Mode::Promoted), 0);
 }
 
 // ----- typed entries the plan leaves out (decision 0008, "Typed entries") -----

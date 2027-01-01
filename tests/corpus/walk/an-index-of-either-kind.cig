@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The index may be an int or a float (`xs[-2.0 % 1]` is the first item). One way finds the item and may have the list
+# made one of values for that, the other is the runtime's. Behind both nobody knows how the list lies.
+pull over_an_item(at, xs) { xs[4 % xs.len()] = xs[at % xs.len()] / 9223372036854775807; snuff xs.len() }
+pull twice(at, xs) { stick n = xs.len(); stick a = xs[at % n]; stick m = xs.len(); snuff [n, a, m, xs[m - 1]] }
+pull in_a_loop(at, xs) { roll n = 0; for x in xs { n += xs.len(); if xs[at % xs.len()] == x { n += 10 }; n += xs.len() }; snuff n }
+pull with_others(at, xs, ys) { stick n = xs.len() + ys.len(); stick a = xs[at % n]; snuff [a, xs.len(), ys.len(), ys[0], ys[-1]] }
+pull work(n, places, lists) {
+  for i in 0..n {
+    stick at = places[i % places.len()]
+    for l in lists {
+      try { exhale i, over_an_item(at, l.slice(0, 1)), twice(at, l.slice(0)), in_a_loop(at, l.slice(0)) } ashtray e { exhale i, e.message }
+      stick same = l.slice(0)
+      try { exhale with_others(at, same, same), same } ashtray e { exhale i, e.message }
+    }
+  }
+}
+work(8, [0, -2.0, 1, 0.0, "a", 1.0], [[2, 3], [0.5, 1.5, 2.5], [true, false], ["a", 1], [7]])

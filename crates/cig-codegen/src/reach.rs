@@ -17,7 +17,7 @@
 //!
 //! **A list and a map go by the place in the code that makes them.** All that one
 //! literal makes are one to this, with items or fields of their own. Where maps of more
-//! than [`RECORDS`] shapes come together, or lists from more places than that, or one is
+//! than [`RECORDS`] shapes come together, or lists from more than [`MOST`] places, or one is
 //! from elsewhere, all lists are one list there, and all maps one map. So it often knows
 //! the one literal that made what a field instruction looks into ([`Reach::record`]), or
 //! several with the same keys. A map keeps the keys its literal gives it as long as nobody
@@ -40,7 +40,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::value;
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::{
@@ -94,7 +94,7 @@ impl Wrong {
     }
 }
 
-/// How many functions a place may hold before it says nothing of any.
+/// How many functions a place may hold before it says nothing of any, and lists from how many places.
 const MOST: usize = 16;
 
 /// A function as it is read here.
@@ -176,7 +176,7 @@ impl Kinds {
         self.0 & kind.0 != 0
     }
 
-    fn is_none(self) -> bool {
+    pub(crate) fn is_none(self) -> bool {
         self.0 == 0
     }
 }
@@ -224,6 +224,77 @@ pub(crate) struct Reach {
     /// The field instructions that a map may come to in which the field has no place that a body
     /// can find ([`Reach::may_have_no_place`]), by the function each is in and its pc.
     without_a_place: BTreeSet<(u32, u32)>,
+    /// How the lists lie that an instruction looks into, by the function it's in and its pc.
+    lies: Lies,
+    /// Whether some instruction looks into lists that nobody can tell about: one that reads several
+    /// kinds of them ([`Lie::Open`]), and one that no run has come to ([`Lie::Unknown`]).
+    takes_any: [bool; 2],
+    /// The same of the ones that it makes. (`map` does both.)
+    makes: Lies,
+    /// The divisions that are taken to leave something ([`Does::Part`]).
+    parts: BTreeSet<(u32, u32)>,
+    /// The instructions that leave a number of which nobody can say whether it's whole, and that a
+    /// float of the program's own may come to.
+    floats: BTreeSet<(u32, u32)>,
+}
+
+/// How lists lie, by the function and the pc of the instruction.
+type Lies = BTreeMap<(u32, u32), Lie>;
+
+/// How the items of the lists lie that an instruction looks into, or makes, as far as anybody can
+/// say: as values, or as numbers or bools of one kind with nothing in front of each (cig-script's
+/// decision 0056).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Lie {
+    /// As values, in every list that comes there: no number and no bool is ever put into one, each had
+    /// something else in it from the beginning, or a builtin gathered it ([`Roads::gathered`]).
+    #[default]
+    Values,
+    /// All that is ever put into them is of this kind.
+    One(Kinds),
+    /// Mostly this kind: a quotient by a thousand or more is a float, and a whole number now and
+    /// then ([`Does::Part`]). And whoever reads one reckons with it.
+    Mostly(Kinds),
+    /// Nobody can say, but the runs met items of this kind and no others.
+    Met(Kinds),
+    /// This one reads lists of several kinds, or some that come from elsewhere. So it takes all of
+    /// them for lists of values and makes them that where they are none, once for each
+    /// ([`cig_native::Helpers::made_plain`]). **And all that the program makes itself and that may
+    /// come here are made so from the beginning,** and are read so by everybody else.
+    Open,
+    /// Nobody can say, and no run has come there.
+    Unknown,
+}
+
+/// An instruction that looks into a list.
+struct Looked {
+    at: (u32, u32),
+    /// Where the list is.
+    list: Place,
+    /// How the lists lay that the runs came with, if they say it.
+    lay: Option<Lists>,
+    /// It reads an item or puts one there. (Whoever asks for the length alone takes any list.)
+    reads: bool,
+    /// It reads an item and does something else with it than to reckon, and more than once in a run.
+    /// Whoever puts a number elsewhere or holds it against another has to be ready for either kind of
+    /// it, and gains nothing by a list of floats that is one of values now and then.
+    moves: bool,
+}
+
+/// Which kinds of numbers a program makes that get to some place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Numbers {
+    /// One that it writes, or what is worked out where nothing is a float for sure.
+    whole: bool,
+    /// One that it writes, a quotient, or what is worked out from a float.
+    floats: bool,
+}
+
+impl Numbers {
+    /// Floats alone, but for a quotient by a thousand or more that is whole.
+    fn are_floats(self) -> bool {
+        self.floats && !self.whole
+    }
 }
 
 /// An instruction that puts a value into a map, which may get a key by that.
@@ -310,6 +381,49 @@ impl Reach {
     #[allow(dead_code)]
     pub(crate) fn leaves(&self, func: u32, pc: u32) -> Kinds {
         self.leaves.get(&(func, pc)).copied().unwrap_or_default()
+    }
+
+    /// Whether the program is seen to work out floats that get into the number that the instruction
+    /// at `pc` of `func` leaves. Of one that comes from elsewhere nobody can say that.
+    pub(crate) fn has_floats(&self, func: u32, pc: u32) -> bool {
+        self.floats.contains(&(func, pc))
+    }
+
+    /// Whether the division at `pc` of `func` is taken to leave something.
+    pub(crate) fn is_part(&self, func: u32, pc: u32) -> bool {
+        self.parts.contains(&(func, pc))
+    }
+
+    /// How the lists lie that the instruction at `pc` of `func` looks into.
+    pub(crate) fn lies(&self, func: u32, pc: u32) -> Lie {
+        self.lies.get(&(func, pc)).copied().unwrap_or_default()
+    }
+
+    /// Whether somebody who only reads a list may make it one of values that comes to an instruction
+    /// of which this is so. Those do it who can't tell how their lists lie, and a list that the text
+    /// says all of comes to none of these but where no run has been.
+    pub(crate) fn may_be_made_plain(&self, lie: Lie) -> bool {
+        let [open, unknown] = self.takes_any;
+        match lie {
+            Lie::Values | Lie::Open | Lie::Unknown => false,
+            Lie::One(_) => unknown,
+            Lie::Mostly(_) | Lie::Met(_) => open || unknown,
+        }
+    }
+
+    /// How the list lies that the instruction at `pc` of `func` makes, by what it has from the
+    /// beginning and whatever is put into it later. `None` where that is nothing.
+    pub(crate) fn makes(&self, func: u32, pc: u32) -> Option<Lie> {
+        self.makes.get(&(func, pc)).copied()
+    }
+
+    /// The instructions of `func`, which has `len` words, that make a list of numbers or bools, or
+    /// look into one.
+    pub(crate) fn flat(&self, func: u32, len: u32) -> Vec<u32> {
+        let is_flat = |lie: Lie| matches!(lie, Lie::One(_) | Lie::Mostly(_) | Lie::Met(_));
+        let one =
+            |pc: &u32| is_flat(self.lies(func, *pc)) || self.makes(func, *pc).is_some_and(is_flat);
+        (0..len).filter(one).collect()
     }
 
     /// The kinds of what function `func` is called with in its parameter `n`.
@@ -428,6 +542,23 @@ impl Reach {
         reach.own = own;
         let leaves = roads.leaves.iter().map(|(at, place)| (*at, kinds(*place)));
         reach.leaves = leaves.filter(|(_, kinds)| !kinds.is_none()).collect();
+        let is_a_number = |place: &Place| kinds(*place) == Kinds::NUMBER;
+        let own = roads.lists.iter().map(|(items, _)| items);
+        let own = own
+            .chain(roads.leaves.values())
+            .chain(roads.inside.values());
+        let numbers = match own.into_iter().any(is_a_number) {
+            true => roads.numbers(),
+            false => Vec::new(),
+        };
+        (reach.lies, reach.makes) = roads.lies(&numbers);
+        reach.takes_any =
+            [Lie::Open, Lie::Unknown].map(|of| reach.lies.values().any(|lie| *lie == of));
+        reach.parts.clone_from(&roads.divided);
+        let has_floats = |place: Place| numbers.get(place).is_some_and(|made| made.floats);
+        let floats = roads.leaves.iter().filter(|(_, place)| is_a_number(place));
+        let floats = floats.filter(|(_, place)| has_floats(**place));
+        reach.floats = floats.map(|(at, _)| *at).collect();
         let starts = roads.starts.iter().map(|(at, place)| (*at, kinds(*place)));
         reach.starts = starts.filter(|(_, kinds)| !kinds.is_none()).collect();
         for (func, part) in (0u32..).zip(parts) {
@@ -512,6 +643,12 @@ impl Reach {
             *kinds = may_be(*kinds, 0, n);
         }
         let own = (func, 0)..=(func, u32::MAX);
+        // Nor is any list taken for one of numbers.
+        for (_, lie) in self.lies.range_mut(own.clone()) {
+            if *lie != Lie::Values {
+                *lie = Lie::Open;
+            }
+        }
         let held = self.ups.range_mut(own.clone()).map(|(_, (kinds, _))| kinds);
         let on = self.own.range_mut(own.clone()).map(|(_, kinds)| kinds);
         held.chain(on)
@@ -537,6 +674,30 @@ impl Reach {
         let held = self.ups.values_mut().map(|(kinds, _)| kinds);
         for kinds in leaves.chain(kept).chain(given).chain(held) {
             wrong.kinds(kinds);
+        }
+        for at in self.leaves.keys() {
+            if wrong.below(8) == 0 && !self.floats.remove(at) {
+                self.floats.insert(*at);
+            }
+        }
+        for at in self.leaves.keys() {
+            if wrong.below(8) == 0 && !self.parts.remove(at) {
+                self.parts.insert(*at);
+            }
+        }
+        for lie in self.lies.values_mut().chain(self.makes.values_mut()) {
+            if wrong.below(4) == 0 {
+                let kind = [Kinds::INT, Kinds::FLOAT, Kinds::BOOL][wrong.below(3)];
+                let all = [
+                    Lie::Values,
+                    Lie::One(kind),
+                    Lie::Mostly(kind),
+                    Lie::Met(kind),
+                    Lie::Open,
+                    Lie::Unknown,
+                ];
+                *lie = all[wrong.below(all.len())];
+            }
         }
         for (at, name) in names {
             let have = self
@@ -631,8 +792,8 @@ enum Goes {
     AnyList,
 }
 
-/// Of how many shapes the maps in a place may be before it says nothing of any, and from how many
-/// places the lists. Literals with the same keys make maps of one shape, and there may be [`MOST`].
+/// Of how many shapes the maps in a place may be before it says nothing of any. Literals with the
+/// same keys make maps of one shape, and there may be [`MOST`].
 const RECORDS: usize = 4;
 
 /// What is done with the list or the map that is in a place: roads, once it's known
@@ -658,6 +819,9 @@ enum Does {
     Reckon,
     /// Of two ints it is either, by which they are.
     Divide,
+    /// So it is here. But where a whole number goes into a thousand parts or more, one quotient in a
+    /// thousand is whole if none is likelier than another, and it's taken for a float.
+    Part,
     /// A number as it is, with another sign or not.
     Same,
     /// An int of ints, and a float where one of them is.
@@ -682,8 +846,13 @@ impl Does {
             int.or(float)
         };
         if of.contains(&Kinds::ANY) {
+            // Whatever is added to a number has to be one, or there's an error.
+            let is_a_number = |k: &Kinds| !k.is_none() && k.or(Kinds::NUMBER) == Kinds::NUMBER;
             return match self {
-                Does::Reckon | Does::Divide | Does::Same | Does::All => Kinds::NUMBER,
+                Does::Reckon | Does::Divide | Does::Part | Does::Same | Does::All => Kinds::NUMBER,
+                Does::Add if of.iter().any(is_a_number) => Kinds::NUMBER,
+                // Nothing is known of the other one yet.
+                Does::Add if of.iter().any(|k| k.is_none()) => Kinds::default(),
                 _ => Kinds::ANY,
             };
         }
@@ -694,7 +863,7 @@ impl Does {
                 numbers(of).or(joined)
             }
             Does::Reckon | Does::Same | Does::All => numbers(of),
-            Does::Divide => match numbers(of).is_none() {
+            Does::Divide | Does::Part => match numbers(of).is_none() {
                 true => Kinds::default(),
                 false => Kinds::NUMBER,
             },
@@ -790,6 +959,9 @@ struct Roads<'f> {
     hangs: BTreeMap<Place, Vec<Where>>,
     /// What each instruction leaves.
     leaves: BTreeMap<(u32, u32), Place>,
+    /// All that is in the lists that an instruction looks into, where what it leaves doesn't say
+    /// that.
+    inside: BTreeMap<(u32, u32), Place>,
     /// What each register holds where a block begins.
     starts: BTreeMap<(u32, u32, u32), Place>,
     /// The variables that lie in a place of their own.
@@ -806,6 +978,17 @@ struct Roads<'f> {
     /// The names that `m["key"] = v` puts something under. A map that gets a key by that has no
     /// shape behind it, unlike one that gets it by `m.key = v`.
     by_a_key: BTreeSet<&'f str>,
+    /// What each of `lists` has in it from the beginning.
+    begins: Vec<Vec<Place>>,
+    /// The ones that a builtin gathers out of several places or a map, by their numbers. Their items
+    /// lie as values, whatever they are.
+    gathered: BTreeSet<u32>,
+    looked: Vec<Looked>,
+    /// The divisions that are taken to leave something.
+    divided: BTreeSet<(u32, u32)>,
+    /// Each instruction that makes a list, by its function and pc, with the number of that one
+    /// among [`Roads::lists`].
+    makes: Vec<((u32, u32), usize)>,
     /// Each instruction that puts something into a map, by its function and pc, with where
     /// the map is, and the name if the code says it.
     puts: Vec<((u32, u32), Place, Option<&'f str>)>,
@@ -937,7 +1120,15 @@ impl<'f> Roads<'f> {
 
     /// The field instructions that a map may come to which is in one of `places` now: along the
     /// roads from there to all the others.
-    fn looks_into(&self, mut places: Vec<Place>) -> BTreeSet<(u32, u32)> {
+    fn looks_into(&self, places: Vec<Place>) -> BTreeSet<(u32, u32)> {
+        let comes = self.behind(places);
+        let is_there = |place: &Place| comes.get(*place).is_some_and(|is| *is);
+        let looks = self.objects.iter().filter(|(_, map, _)| is_there(map));
+        looks.map(|(at, ..)| *at).collect()
+    }
+
+    /// For each place, whether something comes there that is in one of `places` now.
+    fn behind(&self, mut places: Vec<Place>) -> Vec<bool> {
         let mut comes = vec![false; self.to.len()];
         while let Some(place) = places.pop() {
             if let Some(is) = comes.get_mut(place).filter(|is| !**is) {
@@ -945,9 +1136,7 @@ impl<'f> Roads<'f> {
                 places.extend(self.to.get(place).into_iter().flatten());
             }
         }
-        let is_there = |place: &Place| comes.get(*place).is_some_and(|is| *is);
-        let looks = self.objects.iter().filter(|(_, map, _)| is_there(map));
-        looks.map(|(at, ..)| *at).collect()
+        comes
     }
 
     /// For each place, which of the things that are `done` somewhere, under numbers less
@@ -1117,6 +1306,7 @@ impl<'f> Roads<'f> {
             rests: BTreeMap::new(),
             hangs: BTreeMap::new(),
             leaves: BTreeMap::new(),
+            inside: BTreeMap::new(),
             starts: BTreeMap::new(),
             shared: BTreeSet::new(),
             literals: Vec::new(),
@@ -1124,6 +1314,11 @@ impl<'f> Roads<'f> {
             objects: Vec::new(),
             other_keys: Vec::new(),
             by_a_key: BTreeSet::new(),
+            begins: Vec::new(),
+            gathered: BTreeSet::new(),
+            looked: Vec::new(),
+            divided: BTreeSet::new(),
+            makes: Vec::new(),
             puts: Vec::new(),
             fields: BTreeMap::new(),
             lists: Vec::new(),
@@ -1217,7 +1412,196 @@ impl<'f> Roads<'f> {
         let (items, made) = (self.from(of), self.from(&[]));
         self.road(items, self.items);
         self.lists.push((items, made));
+        self.begins.push(of.to_vec());
         made
+    }
+
+    /// The same by a builtin that takes the items from where it finds them ([`Roads::gathered`]).
+    fn gathers(&mut self, of: &[Place]) -> Place {
+        self.gathered.insert(self.lists.len() as u32);
+        self.list(of)
+    }
+
+    /// The same by the instruction at `at`, which makes it by itself.
+    fn made_here(&mut self, at: (u32, u32), of: &[Place]) -> Place {
+        self.makes.push((at, self.lists.len()));
+        self.list(of)
+    }
+
+    /// The instruction at `at` reads an item of the `list` there, or puts one into it. What it
+    /// reads goes to the register in `to`, for whoever comes from that pc on.
+    fn is_looked_into(&mut self, at: (u32, u32), list: Place, to: Option<(u32, u32)>) {
+        let moves = to.is_some_and(|(next, r)| self.is_moved(at, next, r));
+        self.looked.push(Looked {
+            at,
+            list,
+            lay: self.left.lay(at.0, at.1),
+            reads: true,
+            moves,
+        });
+    }
+
+    /// Whether the runs had nothing but whole numbers of the division `d` of `func`, by whoever reads
+    /// what it leaves next: an operation on it, or a list that it's put into and that has whole numbers.
+    fn came_out_whole(&self, func: u32, d: &DecodedInstr) -> bool {
+        let Some(part) = self.parts.get(func as usize) else {
+            return false;
+        };
+        let (mut r, mut from) = (d.a, d.pc + d.width);
+        loop {
+            if let Some(met) = self.met_next(func, from, r) {
+                return met.has(value::INT) && !met.has(value::FLOAT);
+            }
+            let mut behind = part.code.iter().skip(from as usize).flatten();
+            let Some(next) = behind.find(|d| typed::reads(d, part.f).contains(&r)) else {
+                return false;
+            };
+            let is_put = match next.op {
+                Op::MOV => {
+                    (r, from) = (next.a, next.pc + next.width);
+                    continue;
+                }
+                Op::CALLM => body::is_push(part.f, next) && next.a + 1 == r,
+                Op::SETINDEX => next.c == r,
+                _ => false,
+            };
+            let lay = self.left.lay(func, next.pc).filter(|_| is_put);
+            return lay.is_some_and(|lay| lay.has(Lists::INTS) && !lay.has(Lists::FLOATS));
+        }
+    }
+
+    /// Whether the number that the instruction at `at` leaves in register `r` goes elsewhere from the
+    /// pc `next` on, or is held against something, before anybody reckons with it. What the script
+    /// itself does behind its loops and in front of them it does once, and that counts for nothing.
+    fn is_moved(&self, (func, pc): (u32, u32), next: u32, r: u32) -> bool {
+        let Some(part) = self.parts.get(func as usize) else {
+            return true;
+        };
+        let turns = |d: &DecodedInstr| {
+            let to = flow::target_of(d).filter(|to| *to <= pc && pc <= d.pc);
+            to.is_some()
+        };
+        if func == 0 && !part.code.iter().flatten().any(turns) {
+            return false;
+        }
+        let mut behind = part.code.iter().skip(next as usize).flatten();
+        let reader = behind.find(|d| {
+            let writes = || typed::writes(d).regs.iter().any(|(of, _)| *of == r);
+            typed::reads(d, part.f).contains(&r) || writes()
+        });
+        !reader.is_some_and(|d| {
+            let reckons = !matches!(arithmetic(part.f, d), None | Some(Does::Same));
+            reckons && typed::reads(d, part.f).contains(&r)
+        })
+    }
+
+    /// How the lists lie that each instruction looks into, and the ones that it makes, once it's
+    /// known where everything goes.
+    ///
+    /// What is ever put into them says it, and where that's anything, what the runs met. If neither
+    /// does, the instruction is an open one ([`Lie::Open`]). Every list of the program's that may
+    /// come to such a one is made for it. So it's nothing else to anybody: whoever reads that list
+    /// too, and could have told, is an open one himself, with all others that come to him.
+    ///
+    /// `numbers` is what [`Roads::numbers`] has found out, if there's anything to ask of it.
+    fn lies(&self, numbers: &[Numbers]) -> (Lies, Lies) {
+        let kinds = |place: Place| self.held.get(place).map_or(Kinds::default(), |h| h.kinds);
+        let flat = |kinds: Kinds| [Kinds::INT, Kinds::FLOAT, Kinds::BOOL].contains(&kinds);
+        let may_be = |kinds: Kinds| kinds.may_be(Kinds::NUMBER.or(Kinds::BOOL));
+        let items = |looked: &Looked| {
+            let place = self.inside.get(&looked.at).or(self.leaves.get(&looked.at));
+            place.copied().unwrap_or(NOWHERE)
+        };
+        let by_its_items = |place: Place| match kinds(place) {
+            kinds if !may_be(kinds) => Lie::Values,
+            kinds if flat(kinds) => Lie::One(kinds),
+            Kinds::NUMBER if numbers.get(place).is_some_and(|made| made.are_floats()) => {
+                Lie::Mostly(Kinds::FLOAT)
+            }
+            _ => Lie::Open,
+        };
+        let has_another = |n: &u32| {
+            let begins = self.begins.get(*n as usize).into_iter().flatten();
+            let mut kinds = begins.map(|item| kinds(*item));
+            self.gathered.contains(n) || kinds.any(|kinds| !kinds.is_none() && !may_be(kinds))
+        };
+        let has_gathered = |list: Place| {
+            let held = self.held.get(list);
+            held.is_some_and(|held| match held.any_list {
+                true => !self.gathered.is_empty(),
+                false => held.lists.iter().any(|n| self.gathered.contains(n)),
+            })
+        };
+        let is_of_values = |list: Place| {
+            let held = self.held.get(list).filter(|held| !held.any_list);
+            held.is_some_and(|held| !held.lists.is_empty() && held.lists.iter().all(has_another))
+        };
+        let mut looked: Vec<Lie> = Vec::with_capacity(self.looked.len());
+        for of in &self.looked {
+            let by_its_items = match by_its_items(items(of)) {
+                Lie::Mostly(_) if of.moves => Lie::Open,
+                // (Whatever is in them, some of these lie as values.)
+                Lie::One(_) | Lie::Mostly(_) if has_gathered(of.list) => Lie::Open,
+                lie => lie,
+            };
+            looked.push(match (by_its_items, of.lay) {
+                (Lie::Open, _) if is_of_values(of.list) => Lie::Values,
+                (Lie::Open, None) if self.left.is_of_runs() => Lie::Unknown,
+                (lie, None) => lie,
+                (lie, Some(lay)) => {
+                    // (Whatever the program puts into its own.)
+                    let is_others = self.held.get(of.list).is_none_or(|held| held.any_list);
+                    behind_runs(lie, lay, !is_others)
+                }
+            });
+        }
+        let mut opened = vec![false; self.lists.len()];
+        loop {
+            let open = self.looked.iter().zip(&looked);
+            let open = open.filter(|(of, lie)| of.reads && **lie == Lie::Open);
+            let open: Vec<(Place, usize)> = open.map(|(of, _)| (of.list, 0)).collect();
+            let is_told = |lie: &Lie| matches!(lie, Lie::One(_) | Lie::Mostly(_) | Lie::Met(_));
+            if open.is_empty() || self.lists.is_empty() {
+                break;
+            }
+            let comes = self.comes_there(&open, 1);
+            for ((_, made), is) in self.lists.iter().zip(&mut opened) {
+                *is = comes.of(*made).next().is_some();
+            }
+            if !looked.iter().any(is_told) {
+                break;
+            }
+            let made = self.lists.iter().zip(&opened);
+            let made = made.filter(|(_, is)| **is).map(|((_, made), _)| *made);
+            let there = self.behind(made.collect());
+            let mut is_new = false;
+            for (of, lie) in self.looked.iter().zip(&mut looked) {
+                if is_told(lie) && there.get(of.list).is_some_and(|is| *is) {
+                    *lie = Lie::Open;
+                    is_new = true;
+                }
+            }
+            if !is_new {
+                break;
+            }
+        }
+        let made = self.makes.iter().filter_map(|(at, n)| {
+            let (items, _) = self.lists.get(*n)?;
+            let lie = match opened.get(*n) {
+                Some(true) => Lie::Open,
+                _ => by_its_items(*items),
+            };
+            let lie = match lie {
+                Lie::Open if has_another(&(*n as u32)) => Lie::Values,
+                Lie::Open if self.left.is_of_runs() && !opened.get(*n).is_some_and(|is| *is) => {
+                    Lie::Unknown
+                }
+                lie => lie,
+            };
+            (!kinds(*items).is_none()).then_some((*at, lie))
+        });
+        let looks = self.looked.iter().map(|of| of.at).zip(looked);
+        (looks.collect(), made.collect())
     }
 
     /// `look` is done with whatever list or map is in `at`.
@@ -1410,6 +1794,7 @@ impl<'f> Roads<'f> {
         let mut shared: BTreeSet<u32> = BTreeSet::new();
         // What each `for` takes from what it goes over, by its first register.
         let mut turns: BTreeMap<u32, Place> = BTreeMap::new();
+        let mut walked: BTreeMap<u32, (Place, Option<Lists>)> = BTreeMap::new();
         let anything = self.of_kind(Kinds::ANY);
         let konst: Vec<Place> = f
             .constants
@@ -1461,6 +1846,7 @@ impl<'f> Roads<'f> {
                 Operand::Reg(r) => read(u32::from(*r)),
                 Operand::Const(k) => konst(u32::from(*k)),
             };
+            let next = d.pc + d.width;
             let window = |from: u32, n: u32| (from..from.saturating_add(n)).map(read).collect();
             let text = |r: u32| texts.get(&r).or_else(|| for_good.get(&r)).copied();
             // Where the value is that the instruction leaves in its `A`.
@@ -1473,16 +1859,24 @@ impl<'f> Roads<'f> {
                 Op::LOADBOOL | Op::EQ | Op::LT | Op::LE | Op::NOT | Op::EQK | Op::LTK | Op::LEK => {
                     gives = self.of_kind(Kinds::BOOL)
                 }
-                Op::NEWLIST => gives = self.list(&[]),
+                Op::NEWLIST => gives = self.made_here((func, d.pc), &[]),
                 Op::NEWMAP => gives = self.of_kind(Kinds::MAP),
                 Op::INTERP | Op::INTERP_L => gives = self.of_kind(Kinds::TEXT),
                 Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => {
                     let of = vec![read(d.b_u), read(d.c)];
-                    gives = self.work(arithmetic(d.op), of);
+                    let does = arithmetic(f, d).unwrap_or(Does::Reckon);
+                    gives = self.work(does, of);
                 }
                 Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::POWK => {
                     let of = vec![read(d.b_u), konst(d.c)];
-                    gives = self.work(arithmetic(d.op), of);
+                    let does = match arithmetic(f, d).unwrap_or(Does::Reckon) {
+                        Does::Part if self.came_out_whole(func, d) => Does::Divide,
+                        does => does,
+                    };
+                    if does == Does::Part {
+                        self.divided.insert((func, d.pc));
+                    }
+                    gives = self.work(does, of);
                 }
                 Op::NEG => {
                     let of = vec![read(d.b_u)];
@@ -1492,6 +1886,7 @@ impl<'f> Roads<'f> {
                     let from = read(d.a);
                     let item = self.out_of(from, true);
                     turns.insert(d.a, item);
+                    walked.insert(d.a, (from, self.left.lay(func, d.pc)));
                 }
                 // Where it jumps it writes nothing.
                 Op::TESTSET => {
@@ -1549,6 +1944,7 @@ impl<'f> Roads<'f> {
                 }
                 Op::GETINDEX => {
                     let of = read(d.b_u);
+                    self.is_looked_into((func, d.pc), of, Some((next, d.a)));
                     gives = match text(d.c) {
                         Some(name) => self.field_of(of, name),
                         None => self.out_of(of, false),
@@ -1556,6 +1952,9 @@ impl<'f> Roads<'f> {
                 }
                 Op::SETINDEX | Op::INSERTMAP => {
                     let from = read(d.c);
+                    let items = self.item_of(read(d.a));
+                    self.inside.insert((func, d.pc), items);
+                    self.is_looked_into((func, d.pc), read(d.a), None);
                     self.puts.push(((func, d.pc), read(d.a), text(d.b_u)));
                     match text(d.b_u) {
                         Some(name) => {
@@ -1576,7 +1975,7 @@ impl<'f> Roads<'f> {
                 Op::APPENDLIST => self.look(read(d.a), Look::Into(read(d.b_u))),
                 Op::LISTOF => {
                     let each: Vec<Place> = typed::operands(d, f).iter().map(operand).collect();
-                    gives = self.list(&each);
+                    gives = self.made_here((func, d.pc), &each);
                 }
                 Op::MAPOF => {
                     let (pairs, _) = typed::operands(d, f).as_chunks::<2>();
@@ -1666,12 +2065,27 @@ impl<'f> Roads<'f> {
                     let name = named(f, d);
                     let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
                     let on = of.first().copied().unwrap_or(NOWHERE);
+                    if ["push", "pop", "len", "filter", "map"].contains(&name) {
+                        let items = self.item_of(on);
+                        self.inside.insert((func, d.pc), items);
+                        self.looked.push(Looked {
+                            at: (func, d.pc),
+                            list: on,
+                            lay: self.left.lay(func, d.pc),
+                            reads: name != "len",
+                            moves: match name {
+                                "push" | "len" => false,
+                                "pop" => self.is_moved((func, d.pc), next, d.a),
+                                _ => true,
+                            },
+                        });
+                    }
                     // What the functions give that it calls.
                     let result = self.from(&[]);
                     self.road(result, self.items);
                     gives = match numbers::call_of(f, d) {
                         Some((does, _)) => self.number(does, &of),
-                        None if name == "map" => self.list(&[result]),
+                        None if name == "map" => self.made_here((func, d.pc), &[result]),
                         None => self.library(name, &of),
                     };
                     if is_method && !of.is_empty() {
@@ -1733,7 +2147,6 @@ impl<'f> Roads<'f> {
             }
             // Machine code left there, or right behind it with what it gave. (What is worked out
             // of the operands is known by theirs.)
-            let next = d.pc + d.width;
             let is_left = [d.pc, next].map(|pc| self.left.is_at(func, pc));
             let is_left = is_left.contains(&true);
             let is_worked_out = self.worked.last().is_some_and(|by| by.gives == gives);
@@ -1752,6 +2165,15 @@ impl<'f> Roads<'f> {
                             item = self.from(&[item, met]);
                         }
                         self.leaves.insert((func, d.pc), item);
+                        if let Some((list, lay)) = walked.get(&d.a).copied() {
+                            self.is_looked_into((func, d.pc), list, Some((next, r)));
+                            // What the runs met is written where the loop begins, and in each turn.
+                            // A recording is a short stretch of a run, and may lie in a long loop.
+                            if let Some(looked) = self.looked.last_mut() {
+                                let both = lay.zip(looked.lay).map(|(a, b)| a.join(b));
+                                looked.lay = both.or(lay).or(looked.lay);
+                            }
+                        }
                         item
                     }
                     _ if r == d.a && d.op != Op::FORLOOP => {
@@ -1890,14 +2312,14 @@ impl<'f> Roads<'f> {
                     _ => Vec::new(),
                 };
                 each.extend(of.iter().map(|from| self.out_of(*from, false)));
-                let inside = self.list(&each);
+                let inside = self.gathers(&each);
                 return self.list(&[inside]);
             }
-            "values" => return self.list(&[self.any_name]),
+            "values" => return self.gathers(&[self.any_name]),
             "flatten" => {
                 let each = self.item_of(of.first().copied().unwrap_or(NOWHERE));
                 let inside = self.item_of(each);
-                return self.list(&[each, inside]);
+                return self.gathers(&[each, inside]);
             }
             // A new map, with what either of the two has under a name.
             "merge" => return self.from(of),
@@ -2042,11 +2464,13 @@ impl<'f> Roads<'f> {
             self.road_now(from, to, &mut on_their_way);
         }
         self.follow(on_their_way);
-        // The same of what one literal's maps are asked for, or one place's lists: that
-        // may be new places again.
+        // The same of what one literal's maps are asked for. And nothing comes out of a list that
+        // nobody puts anything into. A variable often begins with one, and has another by the time
+        // somebody reads it. But whoever gets nothing at all may get anything, for all that is known
+        // here. That may be new places again.
         loop {
             let fields = self.fields.values().copied();
-            let all = fields.chain(self.lists.iter().map(|(items, _)| *items));
+            let all = fields.chain(self.items_of_lists());
             let empty: Vec<Place> = all.filter(|at| self.kinds_in(*at).is_none()).collect();
             if empty.is_empty() {
                 break;
@@ -2054,6 +2478,17 @@ impl<'f> Roads<'f> {
             let anything = |place| any_of(Kinds::ANY).map(move |goes| (place, goes));
             self.follow(empty.into_iter().flat_map(anything).collect());
         }
+    }
+
+    /// Where an item goes that is read from a list which the program makes.
+    fn items_of_lists(&self) -> impl Iterator<Item = Place> + '_ {
+        let lists = |at: &Place| self.held.get(*at).map_or(0, |held| held.lists.len());
+        let looks = self.looks.iter().filter(move |(at, _)| lists(at) > 0);
+        let looks = looks.flat_map(|(_, looks)| looks);
+        looks.filter_map(|look| match look {
+            Look::Item(to) => Some(*to),
+            _ => None,
+        })
     }
 
     /// What is on its way goes on until nothing is new.
@@ -2099,6 +2534,95 @@ impl<'f> Roads<'f> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Which numbers get to each place that the program makes, once it's known where everything
+    /// goes. What is worked out of numbers may be a whole one unless one of them is a float for sure,
+    /// and what nobody knows may be anything.
+    ///
+    /// A sum with something that may as well be a text is a number all the same, since the rest are
+    /// errors. But a float that gets to such a place, or to one that whatever there is gets to, says
+    /// little of the sum: it's as rare there as the texts are, for all that anybody knows.
+    fn numbers(&self) -> Vec<Numbers> {
+        const WHOLE: Numbers = Numbers {
+            whole: true,
+            floats: false,
+        };
+        const FLOATS: Numbers = Numbers {
+            whole: false,
+            floats: true,
+        };
+        let mut open: Vec<(Place, Numbers)> = Vec::new();
+        let mut begins = |place: Place, kinds: Kinds| {
+            // What a run has met it may meet again.
+            if kinds != Kinds::ANY && kinds.may_be(Kinds::INT) {
+                open.push((place, WHOLE));
+            }
+            if kinds != Kinds::ANY && kinds.may_be(Kinds::FLOAT) {
+                open.push((place, FLOATS));
+            }
+        };
+        for kinds in [Kinds::INT, Kinds::FLOAT] {
+            begins(self.of_kind(kinds), kinds);
+        }
+        self.kinds_alone
+            .iter()
+            .for_each(|(place, kinds)| begins(*place, *kinds));
+        for of in &self.worked {
+            match self.kinds_in(of.gives) {
+                _ if matches!(of.does, Does::Divide | Does::Part) => begins(of.gives, Kinds::FLOAT),
+                Kinds::NUMBER => {}
+                kinds => begins(of.gives, kinds),
+            }
+        }
+        let is_a_number = |place: &Place| {
+            let kinds = self.kinds_in(*place);
+            let or_null = Kinds::NUMBER.or(Kinds::NULL);
+            kinds == Kinds::ANY || kinds.or(or_null) == or_null
+        };
+        let mut made = vec![Numbers::default(); self.held.len()];
+        let mut is_whole = vec![false; self.worked.len()];
+        loop {
+            while let Some((place, of)) = open.pop() {
+                let Some(here) = made.get_mut(place).filter(|_| place != NOWHERE) else {
+                    continue;
+                };
+                let is_new = of.whole && !here.whole || of.floats && !here.floats;
+                if !is_new {
+                    continue;
+                }
+                here.whole |= of.whole;
+                here.floats |= of.floats;
+                let on = self.to.get(place).into_iter().flatten();
+                open.extend(on.map(|to| (*to, of)));
+                let rests = self.rests.get(&place).into_iter().flatten();
+                for worked in rests.filter_map(|at| self.worked.get(*at)) {
+                    let is_told = is_a_number(&place) && self.kinds_in(place) != Kinds::ANY;
+                    let has_floats = of.floats && is_told && worked.of.iter().all(is_a_number);
+                    if has_floats || matches!(worked.does, Does::Same | Does::Either) {
+                        open.push((worked.gives, of));
+                    }
+                }
+            }
+            // The floats are wherever they get to by now, and what isn't one may be whole. That may
+            // say it of others in turn.
+            let is_a_float = |place: &Place| match self.kinds_in(*place) {
+                Kinds::ANY => false,
+                kinds if !kinds.may_be(Kinds::INT) => kinds.may_be(Kinds::FLOAT),
+                _ => made.get(*place).is_some_and(|made| made.are_floats()),
+            };
+            for (of, is) in self.worked.iter().zip(&mut is_whole) {
+                let is_reckoned = !matches!(of.does, Does::Part | Does::Same | Does::Either);
+                let may_be = is_reckoned && self.kinds_in(of.gives) == Kinds::NUMBER;
+                if may_be && !*is && !of.of.iter().any(is_a_float) {
+                    *is = true;
+                    open.push((of.gives, WHOLE));
+                }
+            }
+            if open.is_empty() {
+                return made;
             }
         }
     }
@@ -2221,7 +2745,7 @@ fn has_room(shapes: &[u32], all: &[u32], n: u32) -> bool {
 /// Number `n` joins those of a place, which says nothing of any once it has too many.
 fn one_more(all: &mut Vec<u32>, any: &mut bool, n: u32, says: (Goes, Goes)) -> Option<Goes> {
     let at = all.binary_search(&n).err().filter(|_| !*any)?;
-    if all.len() < RECORDS {
+    if all.len() < MOST {
         all.insert(at, n);
         return Some(says.0);
     }
@@ -2251,14 +2775,52 @@ fn kind_of(k: &Constant) -> Kinds {
     }
 }
 
-/// What an instruction on numbers does.
-fn arithmetic(op: Op) -> Does {
-    match op {
-        Op::ADD | Op::ADDK => Does::Add,
-        Op::DIV | Op::DIVK | Op::POW | Op::POWK => Does::Divide,
-        _ => Does::Reckon,
+/// How the lists lie that an instruction looks into, by what the text says of them and by how the
+/// runs saw them lie.
+///
+/// - One way alone says it where the text doesn't, if the lists are the program's `own`. Of one out of
+///   data the runs say nothing: wherever there is machine code it has values (decision 0057, section 2).
+/// - Where the text says one kind, and that's what they met, it's that. Quotients pass for floats if
+///   some lay as such, whether others lay as values or not.
+/// - Of anything else nobody can tell what comes next. So it's an open one, and has one form for all.
+fn behind_runs(lie: Lie, lay: Lists, own: bool) -> Lie {
+    let kinds = [
+        (Lists::INTS, Kinds::INT),
+        (Lists::FLOATS, Kinds::FLOAT),
+        (Lists::BOOLS, Kinds::BOOL),
+    ];
+    let kind = kinds.into_iter().find(|(one, _)| *one == lay);
+    let kind = kind.map(|(_, kind)| kind);
+    match lie {
+        Lie::Values => lie,
+        Lie::One(one) if kind == Some(one) => lie,
+        Lie::Mostly(_) if lay.has(Lists::FLOATS) && !lay.has(Lists::INTS.join(Lists::BOOLS)) => lie,
+        Lie::Open if lay == Lists::VALUES => Lie::Values,
+        Lie::Open => kind.filter(|_| own).map_or(lie, Lie::Met),
+        _ => Lie::Open,
     }
 }
+
+/// What an instruction on numbers does, if it's one.
+fn arithmetic(f: &BcFunction, d: &DecodedInstr) -> Option<Does> {
+    let by = || match f.constants.get(d.c as usize) {
+        Some(Constant::Int(n)) => Some(*n),
+        _ => None,
+    };
+    Some(match d.op {
+        Op::ADD | Op::ADDK => Does::Add,
+        Op::DIVK if by().is_some_and(|n| n.unsigned_abs() >= PARTS) => Does::Part,
+        // An int to the power of one that isn't below zero is an int.
+        Op::POWK if by().is_some_and(|n| n >= 0) => Does::Reckon,
+        Op::DIV | Op::DIVK | Op::POW | Op::POWK => Does::Divide,
+        Op::SUB | Op::SUBK | Op::MUL | Op::MULK | Op::MOD | Op::MODK => Does::Reckon,
+        Op::NEG => Does::Same,
+        _ => return None,
+    })
+}
+
+/// Into so many parts and more a whole number is taken to go with something left.
+const PARTS: u64 = 1000;
 
 /// The name of the runtime's function or method that `d` calls.
 fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
@@ -2404,6 +2966,126 @@ mod tests {
             }
         }
         out
+    }
+
+    /// How the lists lie that `f` reads the first item of, as far as `src` says it.
+    fn lies_there(src: &str) -> Lie {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let func = functions.iter().position(|f| f.name == "f").expect("an f");
+        let (_, code) = decode_table(&functions[func].instrs).expect("decodes");
+        let mut all = code.iter().flatten();
+        let reads = all
+            .find(|d| d.op == Op::GETINDEX)
+            .expect("it reads an item");
+        let often = Often::guessed(&functions);
+        often.reach.lies(func as u32, reads.pc)
+    }
+
+    /// Whether the last sum or product of `f` has floats in it, for all that `src` shows.
+    fn has_floats_there(src: &str) -> bool {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let func = functions.iter().position(|f| f.name == "f").expect("an f");
+        let (_, code) = decode_table(&functions[func].instrs).expect("decodes");
+        let reckons = |d: &&DecodedInstr| matches!(d.op, Op::ADD | Op::MULK);
+        let last = code.iter().flatten().rfind(reckons);
+        let last = last.expect("it reckons").pc;
+        Often::guessed(&functions)
+            .reach
+            .has_floats(func as u32, last)
+    }
+
+    /// A number with a float among those that get to it is taken for one. But where texts get to as
+    /// well, or whatever there is, one float that's seen somewhere is no reason for that.
+    #[test]
+    fn a_float_that_comes_with_texts_says_little_of_a_sum() {
+        let sum = "roll s = 0\n  for v in x { s += v }\n  snuff s * 2";
+        for (f, calls, has) in [
+            ("snuff x * 2", "f(1)", false),
+            ("snuff x * 2", "f(1)\nf(0.5)", true),
+            ("snuff x * 2", "f(1)\nf(0.5)\nf(null)", true),
+            ("snuff x * 2", "f(1)\nf(0.5)\nf(\"a\")", false),
+            ("snuff x * 2", "f(json.parse(\"1\"))\nf(0.5)", false),
+            (sum, "f([1, 0.5])", true),
+            (sum, "f([1, 0.5, \"a\"])", false),
+            (sum, "f([1])", false),
+        ] {
+            let src = format!("pull f(x) {{\n  {f}\n}}\n{calls}\n");
+            assert_eq!(has_floats_there(&src), has, "{src}");
+        }
+    }
+
+    /// An empty list that nobody puts anything into says nothing of those that come to the same
+    /// place. Whoever gets only such a one may get anything, as far as anybody knows.
+    #[test]
+    fn an_empty_list_says_nothing_of_the_others() {
+        let floats = Lie::One(Kinds::FLOAT);
+        let first = "snuff x[0]";
+        for (calls, lie, kinds) in [
+            ("f([])\nf([0.5])", floats, "f"),
+            (
+                "roll v = []\nfor i in 0..3 { v = [0.5] }\nf(v)",
+                floats,
+                "f",
+            ),
+            ("roll v = []\nv.push(1)\nf(v)\nf([0.5])", Lie::Open, "if"),
+            (
+                "roll v = []\nf(v)\nv.push(\"a\")\nf([0.5])",
+                Lie::Open,
+                "ft",
+            ),
+            ("f([])", Lie::Open, "?"),
+            ("f([])\nf(json.parse(\"[1]\"))", Lie::Open, "?"),
+        ] {
+            let src = format!("pull f(x) {{\n  {first}\n}}\n{calls}\n");
+            assert_eq!(lies_there(&src), lie, "{src}");
+            each_gives(&[(first, calls, kinds)]);
+        }
+    }
+
+    /// Lists from as many places as functions. With one more all lists of the program are one.
+    #[test]
+    fn lists_from_many_places_are_told_apart() {
+        for (n, lie, kinds) in [
+            (MOST, Lie::One(Kinds::INT), "i"),
+            (MOST + 1, Lie::Open, "it"),
+        ] {
+            let all: String = (0..n).map(|k| format!("f([{k}])\n")).collect();
+            let calls = format!("stick other = [\"a\"]\n{all}");
+            let src = format!("pull f(x) {{\n  snuff x[0]\n}}\n{calls}");
+            assert_eq!(lies_there(&src), lie, "{n} of them");
+            each_gives(&[("snuff x[0]", &calls, kinds)]);
+        }
+    }
+
+    /// By what is ever put into them. What a builtin gathers out of several places, or out of a map,
+    /// lies as values, and whoever gets such a list and one of numbers can't tell.
+    #[test]
+    fn a_list_lies_by_what_is_in_it_and_by_who_makes_it() {
+        let ints = Lie::One(Kinds::INT);
+        for (calls, lie) in [
+            ("f([1, 2])", ints),
+            ("f([0.5])", Lie::One(Kinds::FLOAT)),
+            ("f([\"a\"])", Lie::Values),
+            ("f([1, 2])\nf([\"a\"])", Lie::Open),
+            ("f(json.parse(\"[1]\"))", Lie::Open),
+            ("f([3, 1].sort())", ints),
+            ("f([1, 2].enumerate()[0])", Lie::Values),
+            ("f([1, 2].zip([3, 4])[0])", Lie::Values),
+            ("f([1, 2].chunks(1)[0])", Lie::Values),
+            ("f({a: 1}.values())", Lie::Values),
+            ("f({a: 1}.entries()[0])", Lie::Values),
+            ("f([[1], [2]].flatten())", Lie::Values),
+            ("f([1, 2])\nf([1, 2].enumerate()[0])", Lie::Open),
+        ] {
+            let src = format!("pull f(x) {{\n  snuff x[0]\n}}\n{calls}\n");
+            assert_eq!(lies_there(&src), lie, "{src}");
+        }
     }
 
     /// The kinds of what the function `f` of `src` returns, a letter for each: null,
@@ -2917,6 +3599,7 @@ mod tests {
                     seen: Seen::Operands {
                         left: met,
                         right: TagSet::NONE,
+                        lists: Lists::NONE,
                     },
                 });
             }
@@ -2936,7 +3619,8 @@ mod tests {
         assert_eq!(says(&[], None), "i i i i i i i");
         for left in [n.pc, n.pc + n.width] {
             let now = says(&[(f, left)], None);
-            assert_eq!(now, "? ? ? ? ? ? ?", "left at {left}");
+            // (Whatever a number is added to is one, or there's an error.)
+            assert_eq!(now, "? ? ? ? ? if if", "left at {left}");
         }
         // The sum behind it says what the runs met in the second field.
         let ints = TagSet::INT;
@@ -2954,7 +3638,62 @@ mod tests {
         // A mark at a pc that the function hasn't got says nothing, and one where a function
         // begins says that anything may come in.
         assert_eq!(says(&[(g, 60_000)], None), "i i i i i i i");
-        assert_eq!(says(&[(g, 0)], None), "i ? ? ? ? ? ?");
+        assert_eq!(says(&[(g, 0)], None), "i ? ? ? ? if if");
+    }
+
+    /// Of a list that the text says nothing of the turns of a `for` say how it lay, or the place where the
+    /// loop begins, whichever a recording came to. Of one out of data no record says anything, unless it
+    /// had values.
+    #[test]
+    fn a_loop_goes_by_what_its_turns_have_met() {
+        let (ints, floats, values) = (Lists::INTS, Lists::FLOATS, Lists::VALUES);
+        let met = Lie::Met(Kinds::FLOAT);
+        let own = "stick own = []\nown.push(json.parse(\"1\"))\nf(own)";
+        let data = "f(json.parse(\"[1]\"))";
+        for (calls, begins, turns, lie) in [
+            (own, None, Some(floats), met),
+            (own, Some(floats), None, met),
+            (own, Some(floats), Some(floats), met),
+            (own, Some(ints), Some(floats), Lie::Open),
+            (own, None, Some(values), Lie::Values),
+            (own, None, None, Lie::Unknown),
+            (data, Some(floats), Some(floats), Lie::Open),
+            (data, None, Some(values), Lie::Values),
+        ] {
+            let src = format!(
+                "pull f(x) {{\n  roll s = 0\n  for v in x {{ s += v }}\n  snuff s\n}}\n{calls}\n"
+            );
+            let ast = cigscript::syntax::parse(&src).expect("parses");
+            let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+            let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+            let functions = crate::body::functions(&module);
+            let func = functions.iter().position(|f| f.name == "f").expect("an f");
+            let (_, code) = decode_table(&functions[func].instrs).expect("decodes");
+            let at = |op: Op| {
+                let mut all = code.iter().flatten();
+                all.find(|d| d.op == op).expect("there is one").pc
+            };
+            let site = |op: Op, left: TagSet, lists: Lists| {
+                let (pc, right) = (at(op), TagSet::NONE);
+                profile::Site {
+                    pc,
+                    seen: Seen::Operands { left, right, lists },
+                }
+            };
+            let mut of = profile::Function::new(func as u32, profile::Bucket::Reached);
+            of.sites
+                .extend(begins.map(|lists| site(Op::ITERPREP, TagSet::LIST, lists)));
+            of.sites
+                .extend(turns.map(|lists| site(Op::ITERNEXT, TagSet::LIST, lists)));
+            of.sites.push(site(Op::ADD, TagSet::FLOAT, Lists::NONE));
+            let profile = Profile {
+                functions: vec![of],
+                ..Profile::new([0; 32], 0, 0, 0)
+            };
+            let functions = crate::body::functions(&module).after(Some(&profile));
+            let is = functions.reach().lies(func as u32, at(Op::ITERNEXT));
+            assert_eq!(is, lie, "{begins:?} and {turns:?}: {src}");
+        }
     }
 
     /// A function that lost a way into its machine code is in doubt as a whole, wherever in it machine
@@ -2988,6 +3727,7 @@ mod tests {
                 seen: Seen::Operands {
                     left,
                     right: TagSet::INT,
+                    lists: Lists::NONE,
                 },
             }));
             let profile = Profile {
@@ -3051,6 +3791,7 @@ mod tests {
                     seen: Seen::Operands {
                         left,
                         right: TagSet::INT,
+                        lists: Lists::NONE,
                     },
                 }));
             }

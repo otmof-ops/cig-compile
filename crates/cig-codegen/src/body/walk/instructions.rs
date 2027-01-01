@@ -138,7 +138,8 @@ impl Walk<'_> {
             }
             Some(Part::Makes { of, filters }) => return self.makes_for_a_walk(b, d, of, filters),
             Some(Part::Gives { filters }) => return self.gives_a_walk(b, d, filters),
-            Some(Part::Made) => return self.ends_a_walk(b, d),
+            Some(Part::Made) => return self.ends_a_walk(b, d, false),
+            Some(Part::Copied) => return self.ends_a_walk(b, d, true),
             Some(Part::Ends { behind }) => self.leaves_a_walk(b, pc, behind),
             Some(Part::Next { .. } | Part::Holds { .. }) | None => {}
         }
@@ -346,39 +347,20 @@ impl Walk<'_> {
                 self.filled = true;
             }
             Op::GETFIELD => self.getfield(b, d)?,
-            Op::SETFIELD => self.setfield(b, d)?,
+            Op::SETFIELD => {
+                let by = By::Field(self.name(d.b_u));
+                self.picture.goes_from(Some(by));
+                self.setfield(b, d)?;
+            }
             Op::GETINDEX => self.getindex(b, d)?,
-            Op::SETINDEX => self.setindex(b, d)?,
+            Op::SETINDEX => {
+                self.picture.goes_from(None);
+                self.setindex(b, d)?;
+            }
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
             Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,
-            Op::ITERNEXT => {
-                let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
-                let n = self.as_one(b, pc, d.a + 2, value::INT)?;
-                let list = self.ask_list(b, list);
-                let more = b.ins().icmp(IntCC::UnsignedLessThan, n, list.len);
-                let (has, out) = (b.create_block(), b.create_block());
-                b.ins().brif(more, has, out);
-                self.comes_to(b, target()?, out)?;
-                b.switch_to_block(has);
-                let likely = self.g.leaves(pc);
-                let far = b.ins().imul_imm_s(n, value::SIZE as i64);
-                let at = b.ins().iadd(list.items, far);
-                // What a builtin hands its function is whatever it is: only in the function can
-                // the body leave where that isn't as expected.
-                let asked = match self.g.is_sealed(pc) {
-                    true => Kinds::ANY,
-                    false => likely,
-                };
-                let what = self.read(b, pc, at, asked, Holds::Nobody);
-                let n = b.ins().iadd_imm_s(n, 1);
-                let from = self.picture.regs[d.a as usize + 1].root();
-                let of = self.block_in(d.a + 1);
-                self.set(b, next, d.a + 2, What::Int(n), Kinds::INT);
-                self.set(b, next, d.a + 3, what, likely);
-                self.is_lent(d.a + 3, By::Item, from);
-                self.came_out_of(d.a + 3, of, By::Item);
-            }
+            Op::ITERNEXT => self.next_item(b, d)?,
             Op::INTERP | Op::INTERP_L if self.goes_behind(b, d)? => {}
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
@@ -617,15 +599,15 @@ impl Walk<'_> {
         })
     }
 
+    /// The function returns: whoever called it gets the result, and the call is over. Where no
+    /// body can call it, its frame is more than its registers, and the VM returns from it.
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let pc = d.pc;
+        if self.g.door.is_none() {
+            self.leave(b, d.pc);
+            return Ok(());
+        }
         self.look_if_unseen(b, d.a)?;
         let what = self.what(d.a)?;
-        if !self.picture.called {
-            let by_the_vm = IntCC::SignedGreaterThanOrEqual;
-            let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
-            self.hand_over_if(b, by_the_vm, pc);
-        }
         self.count_the_unheld(b);
         // The result is counted for the caller, or moves out of the place that has it here. Nobody
         // reads any register behind this.
@@ -637,12 +619,10 @@ impl Walk<'_> {
             None => self.count(b, what),
         }
         self.leaves_nothing(b);
-        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
-        let left = b.use_var(self.steps);
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
         let (tag, bits) = self.parts(b, what);
         let tag = what.tag().map_or(Tag::Is(tag), Tag::Known);
-        Door::is_over(b, ctx, frame, (tag, bits));
+        let common = [self.ctx, self.steps].map(|var| b.use_var(var));
+        Door::is_over(b, common.into(), (tag, bits));
         self.filled = true;
         Ok(())
     }

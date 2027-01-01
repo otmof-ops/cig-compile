@@ -18,7 +18,7 @@
 use cig_codegen::{bodies, bodies_as, bodies_declining, bodies_from, Mode, Profile, Rule};
 use cig_codegen::{BackEnd, For};
 use cig_native::profile::{self, Seen};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
 use cigscript::cig_bytecode::module::{
@@ -716,6 +716,25 @@ fn what_nothing_calls_gets_no_body_and_what_is_called_seldom_only_its_loops() {
     assert_eq!(out.bodies[0].resumes, [0], "four calls of the same");
     // The loop has its way in, and what is in front of it is the bytecode's.
     assert!(!out.bodies[1].resumes.contains(&0), "{:?}", out.bodies[1]);
+}
+
+/// The VM runs what a function begins with up to its first native instruction. A variable that a walk's
+/// function shares has a cell in the bytecode, and that is made there. A body that has none begins where
+/// its function does.
+#[test]
+fn a_body_begins_where_its_function_does_if_only_cells_stood_in_front() {
+    let begins = |more: &str| {
+        let src = format!("pull each(xs, f) {{\n  for x in xs {{ f(x) }}\n}}\npull sums(xs) {{\n  roll t = 0\n  roll n = 1\n{more}  each(xs, pack(x) {{\n    t += x\n    n = n * 2\n  }})\n  snuff [t, n]\n}}\nfor i in 0..100 {{ sums([i, 2, 3]) }}\n");
+        let ast = cigscript::syntax::parse(&src).expect("the script parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "t.cig").expect("the script lowers");
+        let m = cigscript::cig_bytecode::parse_module(&bytes).expect("the module reads");
+        let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+        let sums = out.bodies.iter().find(|body| body.func == 2);
+        sums.expect("one for `sums`").resumes[0]
+    };
+    assert_eq!(begins(""), 0);
+    // A function that is made shares one of the two, so that one has its cell.
+    assert!(begins("  stick g = pack() => t\n") > 0);
 }
 
 #[test]
@@ -1444,7 +1463,12 @@ fn profile_of(func: u32, sites: Vec<(u32, Seen)>) -> Profile {
 
 /// An operands record: one set a side.
 fn operands(left: TagSet, right: TagSet) -> Seen {
-    Seen::Operands { left, right }
+    // (Whoever makes a list for a test makes one of values: [`tests::list_of`].)
+    let lists = match left.has(cig_native::value::LIST) {
+        true => Lists::VALUES,
+        false => Lists::NONE,
+    };
+    Seen::Operands { left, right, lists }
 }
 
 /// A function of two arguments that is one instruction `R2 = R0 op R1`
@@ -1724,7 +1748,10 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
         (
             "a method's record",
             two_args(Op::ADD),
-            Seen::Method { receiver: int },
+            Seen::Method {
+                receiver: int,
+                lists: Lists::NONE,
+            },
             false,
         ),
     ];
@@ -1873,6 +1900,32 @@ fn one_value_is_of_one_kind_whatever_is_said_of_its_registers() {
     }
 }
 
+/// R`first` to R`last` begin with three times R0, where three is the function's first
+/// constant. So many `times` another one of them is added to each, and in the end all of them
+/// to the first. Each sum may be too large for an int, so there is a way out from each.
+fn sums_of_each_other(first: u8, last: u8, times: u32) -> Vec<Instr> {
+    let count = u32::from(last - first) + 1;
+    let mut code: Vec<Instr> = (first..=last)
+        .map(|r| Instr::abc(Op::MULK, r, 0, 0))
+        .collect();
+    for n in 0..times {
+        let other = |r: u8| first + ((u32::from(r) * 7 + n) % count) as u8;
+        code.extend((first..=last).map(|r| Instr::abc(Op::ADD, r, r, other(r))));
+    }
+    code.extend((first + 1..=last).map(|r| Instr::abc(Op::ADD, first, first, r)));
+    code
+}
+
+/// `fn(x)` of such sums of R1 to R`last`, which gives the first of them.
+fn gives_sums(last: u8, times: u32) -> Module {
+    let mut code = vec![steps(0, 1)];
+    code.extend(sums_of_each_other(1, last, times));
+    code.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(u32::from(last) + 1, 1, code);
+    f.constants = vec![Constant::Int(3)];
+    with_child(f)
+}
+
 /// The walk has a value for everything an instruction makes, and the frame a word for
 /// each value that another block reads, as a way out does that writes the registers.
 /// Nine hundred sums that may each be too large for an int are more than a body's
@@ -1880,18 +1933,7 @@ fn one_value_is_of_one_kind_whatever_is_said_of_its_registers() {
 /// word whatever is written to it.
 #[test]
 fn a_function_whose_values_have_no_room_is_made_the_other_way() {
-    let last = 9;
-    let mut code = vec![steps(0, 1)];
-    code.extend((1..=last).map(|r| Instr::abc(Op::MULK, r, 0, 0)));
-    for n in 0..100_u32 {
-        let other = |r: u8| 1 + ((u32::from(r) * 7 + n) % u32::from(last)) as u8;
-        code.extend((1..=last).map(|r| Instr::abc(Op::ADD, r, r, other(r))));
-    }
-    code.extend((2..=last).map(|r| Instr::abc(Op::ADD, 1, 1, r)));
-    code.push(Instr::abc(Op::RET, 1, 0, 0));
-    let mut f = function(u32::from(last) + 1, 1, code);
-    f.constants = vec![Constant::Int(3)];
-    let m = with_child(f);
+    let m = gives_sums(9, 100);
     for to in EACH.into_iter().filter(|to| to.by == BackEnd::Flint) {
         let made = bodies_as(&m, Rule::Every, to, Mode::Walked).unwrap();
         let f = made.report.iter().find(|f| f.func == 1).expect("a report");
@@ -1904,18 +1946,7 @@ fn a_function_whose_values_have_no_room_is_made_the_other_way() {
 /// so the walk gives it up, and the code is what the other way makes.
 #[test]
 fn a_function_that_takes_too_many_steps_is_made_the_other_way() {
-    let last = 60;
-    let mut code = vec![steps(0, 1)];
-    code.extend((1..=last).map(|r| Instr::abc(Op::MULK, r, 0, 0)));
-    for n in 0..17_u32 {
-        let other = |r: u8| 1 + ((u32::from(r) * 7 + n) % u32::from(last)) as u8;
-        code.extend((1..=last).map(|r| Instr::abc(Op::ADD, r, r, other(r))));
-    }
-    code.extend((2..=last).map(|r| Instr::abc(Op::ADD, 1, 1, r)));
-    code.push(Instr::abc(Op::RET, 1, 0, 0));
-    let mut f = function(u32::from(last) + 1, 1, code);
-    f.constants = vec![Constant::Int(3)];
-    let m = with_child(f);
+    let m = gives_sums(60, 17);
     for to in EACH.into_iter().filter(|to| to.by == BackEnd::Flint) {
         let bytes = |mode| {
             let made = bodies_as(&m, Rule::Every, to, mode).unwrap();
@@ -2148,53 +2179,53 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
-        (1243, 15_465_165_630_101_160_596),
-        (1100, 14_211_628_362_187_821_804),
+        (1257, 2_993_073_747_419_813_304),
+        (1116, 7_736_902_721_338_524_163),
     ),
     (
         "mod",
-        (1005, 17_305_906_373_038_047_738),
-        (848, 12_231_861_083_726_292_564),
+        (1013, 15_228_426_730_795_946_396),
+        (872, 7_808_519_535_726_819_613),
     ),
     (
         "eq",
-        (1412, 152_243_441_296_611_605),
-        (1256, 1_617_155_443_491_066_187),
+        (1415, 12_890_603_407_399_148_665),
+        (1288, 7_197_962_563_815_412_963),
     ),
     (
         "lt",
-        (1211, 8_398_096_460_232_714_184),
-        (1048, 6_518_831_439_654_367_463),
+        (1220, 14_919_627_247_472_583_681),
+        (1068, 14_928_617_923_126_911_292),
     ),
     (
         "addk",
-        (1141, 4_117_016_005_464_397_053),
-        (1000, 11_760_147_133_814_493_792),
+        (1157, 1_782_497_009_797_033_682),
+        (1016, 2_167_057_612_768_213_305),
     ),
     (
         "neg",
-        (1093, 9_112_953_243_207_280_929),
-        (948, 16_464_770_306_943_532_881),
+        (1101, 15_209_877_929_378_656_768),
+        (968, 16_506_043_261_460_822_387),
     ),
     (
         "ltj",
-        (1625, 17_919_790_514_673_714_939),
-        (1464, 2_194_890_557_466_231_924),
+        (1669, 4_894_087_313_990_423_706),
+        (1488, 7_183_624_552_964_339_596),
     ),
     (
         "nej",
-        (1862, 562_398_379_844_100_082),
-        (1704, 10_342_461_881_312_955_165),
+        (1892, 11_074_273_737_316_509_988),
+        (1732, 6_783_833_588_857_348_217),
     ),
     (
         "read",
-        (1064, 3_428_936_211_396_006_916),
-        (936, 12_514_924_824_220_110_140),
+        (1080, 8_820_322_443_358_567_397),
+        (952, 9_951_951_206_991_846_938),
     ),
     (
         "write",
-        (896, 17_270_281_036_996_140_146),
-        (804, 2_911_304_991_379_194_789),
+        (907, 12_021_836_728_483_160_839),
+        (840, 5_302_062_620_354_540_404),
     ),
 ];
 
@@ -2250,10 +2281,10 @@ const GENERATOR: &str = "0.12.0";
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 4] = [
-    (1168, 10_798_409_396_343_373_410),
-    (1004, 17_845_825_010_412_950_969),
-    (832, 2_726_184_119_789_746_641),
-    (932, 3_656_899_289_149_698_929),
+    (1176, 7_089_560_662_588_081_914),
+    (1064, 9_072_300_574_192_130_257),
+    (800, 16_115_275_328_025_050_681),
+    (932, 13_890_660_473_858_881_056),
 ];
 
 #[test]
@@ -2287,10 +2318,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (474, 2_084_872_378_980_709_504),
-    (512, 3_689_769_131_942_577_762),
-    (480, 577_292_502_744_150_725),
-    (604, 11_657_768_151_403_192_379),
+    (505, 186_204_676_391_583_196),
+    (544, 1_719_970_472_687_120_638),
+    (448, 14_313_649_648_035_467_868),
+    (608, 12_360_595_995_726_302_500),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2321,6 +2352,7 @@ mod runs {
     mod counted;
     mod entry_calls;
     mod finding;
+    mod flat;
     mod functions;
     mod gaining;
     mod growing;
@@ -2337,6 +2369,7 @@ mod runs {
     mod orders;
     mod quiet;
     mod repeats;
+    mod replaced;
     mod shared;
     mod stays;
     mod texts;
@@ -2360,12 +2393,11 @@ mod runs {
         stood: Vec<Vec<u32>>,
         /// How many steps were left when each of those calls was made.
         stood_steps: Vec<i64>,
-        /// The next `again` puts every register elsewhere, as the runtime does
-        /// when it needs more of them: into these, with null where they were.
-        moves_to: Vec<Value>,
         /// What `carry` was given, in order, and how many records there were
         /// above the body's own.
         carry_calls: Vec<(Stop, usize)>,
+        /// And how many steps were left then.
+        carry_steps: Vec<i64>,
         /// Every register as each of those found it.
         carry_frames: Vec<Vec<String>>,
         /// What it returns, and what it writes first into the body's register:
@@ -2379,6 +2411,8 @@ mod runs {
         run_cells: Vec<Option<(u32, bool, Value)>>,
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
+        /// Each `run` puts this behind the last item of the list in that register.
+        run_puts: Option<(u32, Value)>,
         run_calls: Vec<(u32, u32)>,
         /// The steps left and the flags in the context as each `run` found it.
         run_found: Vec<(i64, u32)>,
@@ -2417,6 +2451,8 @@ mod runs {
         /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
         quick_frames: Vec<Vec<String>>,
+        /// And whose record was the innermost: how many behind the one of the runtime's own.
+        quick_records: Vec<isize>,
         /// The sixteen bytes that this register of the body's own had each time, where a
         /// test names one.
         looks_in: Option<usize>,
@@ -2569,6 +2605,23 @@ mod runs {
                 Value::Int(n) => Value::Int(n + 100),
                 v => panic!("{} is no int", v.repr()),
             };
+            // One that has its numbers as such has them so behind this, as behind any builtin.
+            if list.has_numbers() {
+                // It gets longer than there's room in its block, and short again. What lay in the
+                // block still does.
+                assert!(list.len() <= 8, "a few that lie in its block");
+                for _ in 0..64 {
+                    assert!(list.push_item(Value::Int(0)).is_ok(), "one more");
+                }
+                for _ in 0..64 {
+                    assert!(list.pop_item().is_ok(), "the last one");
+                }
+                for at in 0..list.len() {
+                    let item = list.item(at).expect("an item");
+                    assert!(list.put_item(at, &more(&item)), "another number");
+                }
+                return;
+            }
             let others: Vec<Value> = list.borrow().iter().map(more).collect();
             let mut items = list.borrow_mut();
             let old = items.take();
@@ -2576,33 +2629,6 @@ mod runs {
             items.reserve(old.capacity() + cig_native::block::OWN);
             items.put(others);
             self.moved.push(old);
-        }
-
-        /// What `moves_to` says.
-        fn move_registers(&mut self, ctx: &mut Context) {
-            if self.moves_to.is_empty() {
-                return;
-            }
-            let (record, frame) = self.own.expect("a body's own record");
-            let (first, len) = self.frame.expect("a frame");
-            // SAFETY: both are of the one run's registers, and so is all that is
-            // between the first and the end of the second, which nobody else
-            // touches while a helper runs.
-            let (up, all) = unsafe {
-                let up = first.offset_from(frame.cast::<Value>()) as usize;
-                let all = std::slice::from_raw_parts_mut(frame.cast::<Value>(), up + len);
-                (up, all)
-            };
-            assert!(self.moves_to.len() >= all.len());
-            for (to, from) in self.moves_to.iter_mut().zip(all) {
-                *to = std::mem::replace(from, Value::Null);
-            }
-            let there = self.moves_to.as_mut_ptr_range();
-            self.own = Some((record, there.start.cast()));
-            // SAFETY: as far up in the new ones.
-            let first = unsafe { there.start.add(up) };
-            self.frame = Some((first, len));
-            (ctx.frame, ctx.regs_end) = (first.cast(), there.end.cast_const().cast());
         }
     }
 
@@ -2771,12 +2797,11 @@ mod runs {
             // SAFETY: both are records of the one run.
             let above = unsafe { ctx.top.offset_from(own) };
             self.carry_calls.push((stop, above as usize));
+            self.carry_steps.push(ctx.steps_left);
             let found = self.regs().iter().map(Value::repr).collect();
             self.carry_frames.push(found);
-            // What runs on the way may change a list, and need more registers.
+            // What runs on the way may change a list.
             self.move_list();
-            self.move_registers(ctx);
-            let frame = self.own.map_or(frame, |(_, frame)| frame);
             (ctx.top, ctx.frame) = (own, frame);
             self.stand(ctx);
             assert!(
@@ -2806,6 +2831,12 @@ mod runs {
                 self.run_calls,
                 self.within
             );
+            if let Some((reg, item)) = self.run_puts.clone() {
+                let Value::List(list) = self.regs()[reg as usize].clone() else {
+                    panic!("no list in R{reg}")
+                };
+                assert!(list.push_item(item).is_ok(), "nobody has it open");
+            }
             if !self.run_writes.is_empty() {
                 for (reg, value) in self.run_writes.remove(0) {
                     self.regs()[reg as usize] = value;
@@ -2885,7 +2916,8 @@ mod runs {
                 .extend(self.watched.iter().map(holders));
             self.move_list();
             if let Some(Value::List(list)) = &self.builtin_shortens {
-                list.borrow_mut().pop();
+                // (However it lies, and it lies so still.)
+                list.pop_item().expect("a list that nobody reads");
             }
             match self.builtin_returns.is_empty() {
                 true => Came::AnotherWay,
@@ -2911,12 +2943,11 @@ mod runs {
             ctx.right = elements.len() as u64;
             true
         }
-        fn again(&mut self, ctx: &mut Context, pc: u32) -> Stop {
+        fn again(&mut self, _ctx: &mut Context, pc: u32) -> Stop {
             wreck_registers();
             self.again_calls.push(pc);
             assert!(!self.again_returns.is_empty(), "again was not expected");
             self.move_list();
-            self.move_registers(ctx);
             if !self.again_writes.is_empty() {
                 let (reg, value) = self.again_writes.remove(0);
                 self.regs()[reg as usize] = value;
@@ -2997,9 +3028,13 @@ mod runs {
             ctx.right = u64::from(shape);
             true
         }
-        fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
+        fn quick(&mut self, ctx: &mut Context, pc: u32) -> u32 {
             wreck_registers();
             self.quick_calls.push(pc);
+            if let Some((own, _)) = self.own {
+                // SAFETY: both are records of the one run.
+                self.quick_records.push(unsafe { ctx.top.offset_from(own) });
+            }
             self.held_at_quick.extend(self.watched.iter().map(holders));
             if let Some(r) = self.looks_in {
                 let (_, frame) = self.own.expect("a body's own record");
@@ -3028,7 +3063,7 @@ mod runs {
             self.move_list();
             answer
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
+        fn step_in(&mut self, ctx: &mut Context, _pc: u32) -> bool {
             wreck_registers();
             self.within.push(ctx.within);
             ctx.within != 0
@@ -3147,10 +3182,62 @@ mod runs {
             let Value::List(list) = list else {
                 panic!("{} is no list", list.repr());
             };
-            let mut list = list.borrow_mut();
-            assert_eq!(list.len(), list.capacity(), "there was room");
-            list.reserve(1);
-            list.as_ptr() as usize as u64
+            list.makes_room()
+        }
+        fn item_of(list: &Value, index: i64) -> Option<(u8, u64)> {
+            wreck_registers();
+            ITEMS_OF.with_borrow_mut(|all| all.push(index));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let len = list.len() as i64;
+            let at = if index < 0 { index + len } else { index };
+            list.lends_item(usize::try_from(at).ok()?)
+        }
+        fn made_plain(list: &Value, more: u32) -> u64 {
+            wreck_registers();
+            MADE_PLAIN.with_borrow_mut(|all| all.push(more));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            list.made_plain(more as usize)
+        }
+        fn new_flat(kind: u16, room: u32) -> u64 {
+            wreck_registers();
+            ROOMS.with_borrow_mut(|all| all.push(room));
+            cigscript::value::List::given_up(cigscript::value::List::empty_of(kind, room as usize))
+        }
+        fn settles(list: &Value) {
+            wreck_registers();
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            list.settles();
+        }
+        fn append(list: &Value, value: Value) {
+            wreck_registers();
+            APPENDED.with_borrow_mut(|all| all.push(value.repr()));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            if let Err(value) = list.push_item(value) {
+                list.borrow_mut().push(value);
+            }
+        }
+        fn put_over(list: &Value, index: i64, value: Value) -> Result<Value, Value> {
+            wreck_registers();
+            WRITTEN.with_borrow_mut(|all| all.push((index, value.repr())));
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let at = usize::try_from(index).expect("a body asks for the place itself");
+            if list.put_item(at, &value) {
+                return Ok(value);
+            }
+            match list.borrow_mut().get_mut(at) {
+                Some(item) => Ok(std::mem::replace(item, value)),
+                None => Err(value),
+            }
         }
         fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
             wreck_registers();
@@ -3196,6 +3283,14 @@ mod runs {
         static MAP_ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// How often a list was given room for one item more.
         static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// How much room each list was to have that a body had made one of values, in order.
+        static MADE_PLAIN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// The items that a body asked the runtime for, in order.
+        static ITEMS_OF: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+        /// What a body had the runtime put behind the last item of a list, in order, and what it
+        /// had it put in an item's place.
+        static APPENDED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static WRITTEN: RefCell<Vec<(i64, String)>> = const { RefCell::new(Vec::new()) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The keys that bodies asked for, in order, and what for.
@@ -3314,9 +3409,24 @@ mod runs {
         rows: &[cig_native::Body],
         pc: u32,
         frame: &mut [Value],
-        (steps, depth): (i64, i64),
+        room: (i64, i64),
         host: &mut Recording,
     ) -> (Stop, Context) {
+        let (stop, gave, ctx) = comes_back(code, rows, pc, frame, room, host);
+        let stop = stop.unwrap_or_else(|| panic!("no stop, but {}", gave.repr()));
+        (stop, ctx)
+    }
+
+    /// [`enter_with`], of a function that another body can call too: no stop where it gets to its
+    /// return, and what it gives.
+    fn comes_back(
+        code: &cig_native::Code,
+        rows: &[cig_native::Body],
+        pc: u32,
+        frame: &mut [Value],
+        (steps, depth): (i64, i64),
+        host: &mut Recording,
+    ) -> (Option<Stop>, Value, Context) {
         let at = rows[0]
             .resumes
             .iter()
@@ -3352,19 +3462,23 @@ mod runs {
             functions.know(func, cells.as_ptr(), constants(func));
         }
         ctx.functions = functions.first();
-        // The body's own record, and room for so many calls.
-        let mut records = vec![cig_native::Frame::default(); 1 + depth.max(0) as usize];
+        // The body's own record, room for so many calls, and the record of the call that is
+        // one too many: that one is written before anybody looks.
+        let mut records = vec![cig_native::Frame::default(); 2 + depth.max(0) as usize];
         records[0].marks = HERE;
-        let records = records.as_mut_ptr_range();
-        (ctx.top, ctx.top_end) = (records.start, records.end);
-        ctx.regs_end = stack[..own].as_ptr_range().end.cast();
-        let stop = code
-            .enter(0, at as u32, &mut ctx, host)
+        ctx.top = records.as_mut_ptr();
+        ctx.top_end = &raw const records[records.len() - 1];
+        let mut gave = Value::Null;
+        let bits = code
+            .enter_frame(0, at as u32, &mut gave, &mut ctx, host)
             .expect("a body and a resume point it has");
         for (reg, value) in frame.iter_mut().zip(stack) {
             *reg = value;
         }
-        (stop, ctx)
+        let stop = Stop::from_bits(bits);
+        let is_over = cig_native::layout::returned(bits).is_some();
+        assert!(stop.is_some() != is_over, "{bits:#x}");
+        (stop, gave, ctx)
     }
 
     /// The frame of [`loop_that_calls`] at the loop's start, turn `i` with
@@ -3373,6 +3487,34 @@ mod runs {
         let mut frame = at_the_loop(total, i);
         frame.extend([Value::Null, Value::Null, Value::Null]);
         frame
+    }
+
+    /// Where a body leaves for something that comes seldom, it says so as at a guess that failed, if
+    /// there's a next build: that one has code for it. A function with a call in place knows whether
+    /// there is one as any other does.
+    #[test]
+    fn what_comes_seldom_in_a_call_in_place_is_told_to_the_next_build() {
+        // `f(x, i) { if x { snuff 1 }; snuff 2 }`. The first turn finds `x` in R7.
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::TEST, 0, 1),
+            Instr::asbx(Op::LOADINT, 2, 2),
+        ];
+        let mut m = loop_that_calls(small(work, Vec::new()));
+        m.main.instrs[6] = Instr::abc(Op::MOV, 6, 7, 0);
+        let runs = profile_of(0, Vec::new());
+        for seen in [None, Some(&runs)] {
+            let (code, rows) = load_from(&m, Rule::Every, Mode::Walked, seen);
+            assert_eq!(rows[0].calls.len(), 1, "the call is in place");
+            let mut frame = at_the_call(0, 0);
+            // Its block doesn't say whether it has any keys.
+            frame[7] = Value::record(cigscript::shape::Entries::unshaped(0));
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert!(matches!(stop, Stop::At(_)) && ctx.within != 0, "{stop:?}");
+            let counts = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            assert_eq!(counts, seen.is_some());
+        }
     }
 
     #[test]
@@ -5721,8 +5863,15 @@ mod runs {
         assert!(host.again_calls.is_empty(), "no guess failed");
     }
 
+    /// A list that has these as values, whatever they are. One that lies as it likes is
+    /// [`Value::list`]'s.
     fn list_of(values: Vec<Value>) -> Value {
-        Value::list(values)
+        let list = Value::list(values);
+        if let Value::List(of) = &list {
+            // Who changes one himself finds values in it from then on.
+            drop(of.borrow_mut());
+        }
+        list
     }
 
     fn elements(v: &Value) -> Vec<String> {
@@ -10832,9 +10981,9 @@ mod runs {
             Value::Null,
         ];
         let mut host = Recording::default();
-        let (stop, ctx) = enter(&code, &rows, 45, &mut frame, 1_000, &mut host);
-        assert_eq!(stop, Stop::At(49));
-        assert!(matches!(frame[2], Value::Int(13)), "{}", frame[2].repr());
+        let (stop, gave, ctx) = comes_back(&code, &rows, 45, &mut frame, (1_000, 10), &mut host);
+        assert_eq!(stop, None, "it gets to its return");
+        assert!(matches!(gave, Value::Int(13)), "{}", gave.repr());
         assert!(!marked(&ctx));
         // And with another type in the argument it leaves there.
         frame[1] = text("k");
@@ -12076,8 +12225,9 @@ fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
         // The second tag is one above the told one, so a reading that
         // took a set's lowest tag would still be told.
         let two = match &seen {
-            Seen::Operands { left, right } => operands(left.join(TagSet::CHAIN), *right),
-            Seen::Method { receiver } => Seen::Method {
+            Seen::Operands { left, right, .. } => operands(left.join(TagSet::CHAIN), *right),
+            Seen::Method { receiver, lists } => Seen::Method {
+                lists: *lists,
                 receiver: receiver.join(TagSet::CHAIN),
             },
             other => other.clone(),

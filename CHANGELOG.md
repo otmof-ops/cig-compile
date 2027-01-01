@@ -5,13 +5,96 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A list of one kind is read where its numbers lie** (otmof-ops/cig-script#388; decision 0057). A
+  list whose items are all whole numbers, all floats or all bools has them as such since interface
+  23, eight bytes each or one, with nothing in front that says what they are. Machine code knows by
+  what a program puts into its lists which of them do, and one comparison answers whether there is
+  such an item and what kind it has. Where nobody can tell it's made a list of values once, in
+  front of the loop, and the loop is what it was. A list out of a JSON text has values from the
+  beginning. Sieve of Are We Fast Yet takes 0.80 of its cycles, Queens 0.86, two tables of numbers
+  multiplied 0.82, and the sieve of `bench/compute` 0.56.
+- **A float that is only moved goes through an integer register** (decision 0057, section 9). One that
+  was stored a moment ago came back five cycles later than a whole number does. Neighbors that
+  change places in a list of floats take 0.39 of the cycles.
+- **What is added to a number is one** (decision 0057, section 8). A sum of a number and something
+  of which nobody knows anything is a number or an error, so what holds such a sum needs no holder
+  and no question whether it owns memory.
+- **Functions call each other for less** (otmof-ops/cig-script#388; decision 0056). What every
+  function needs, where its registers are, how many steps are left and the record of its call, has
+  the same registers of the processor in all machine code now, on x86-64 and on ARM, and nobody
+  saves them. A call hands them on by leaving them where they are. A return and a way out write
+  nothing for the runtime that it can find out by itself. Of Are We Fast Yet, List takes 0.87 of
+  its cycles, Permute 0.88 and Towers 0.84, and machine code is 0.95 as long. This needs a
+  runtime of `cig-native`'s interface 21.
+- **Loops jump less** (otmof-ops/cig-script#388; decision 0056, section 6). Machine code lay in the
+  order it was made in, and a loop whose question stands at its end jumped over what lay between in
+  each turn. A block lies behind the one that goes on in it now. A turn takes just the steps that it
+  needs, also where a `snuff` in the middle of it would take more.
+- **A loop that counts some of what it goes over waits for less** (otmof-ops/cig-script#388; decision
+  0050, section 4). In `for b in xs { if b { n += 1 } }` the answer chose between two sums, and the
+  next turn waited for the choice. Now the answer is the number that is added.
+- **A variable that only such a function shares lies in its register** (otmof-ops/cig-script#388;
+  decision 0058, point 5). `total` in `each(xs, pack(x) { total += x })` belongs to two functions,
+  so the bytecode has it in a block of its own. Where no value is made of the function, nobody
+  else can reach it, and machine code has it in a register of the machine's. The same holds for a
+  function that is written in the call of a list's `map` or `filter`, which was no walk in place
+  at all if it wrote to a variable. Such an `each` over eight numbers takes 18 cycles instead of
+  62, and its loop by hand 13 to 15. A `map` over eight numbers with a function that counts takes 696
+  instructions where it took 6,274. A function that adds up with an `each` of its own takes 0.38 of
+  the cycles it took, since its body begins where the function does.
+- **A walk that a script writes itself costs what its loop costs** (otmof-ops/cig-script#388;
+  decision 0058). `each(xs, pack(x) { .. })`, where `each` is the script's own, made a function,
+  copied the list, and called through a value for each item. Now the call goes in place with the
+  function that is written in it, up to three deep. Nobody makes a value of that function if
+  nobody reads one, and the loop walks the list itself where the function writes to none. A
+  walk over eight numbers that adds up takes 62 cycles where it took 356, and Havlak of Are We
+  Fast Yet, which has twelve such walks, three quarters of its cycles. Where a body stops in the middle, the
+  runtime makes the functions that the bytecode has there. This needs a runtime of `cig-native`'s
+  interface 22.
+- **A function that is made a plainer way says so.** Where the back end finds no register for some
+  instruction of a function it gives it up, and the function is made the older way: right, and
+  slower wherever it goes, and nobody heard of it. Its line in `cig-cherry bodies --report` says that
+  now, and why, as it does where a function is longer than a body may be. In the test suite one that
+  is given up is an error, on x86-64 and on ARM, as it has been where the generator itself refuses
+  one. And the three that are too long are named in a list.
+- **A walk in a function that was handed to another gives each frame its own function.** In
+  `fold(xs, [], pack(a, x) => a + [x].map(pack(y) => some(y)))` the walk goes in place, and the
+  function around it does too. Where `some` had to stop in the middle, for a text where a number was or
+  for an error, each call around it got a frame. The one around the walk calls nobody itself, so
+  nobody had kept its function, and the frame had another one: a wrong result, or `call depth
+  exceeded 4000`. It was so on `main` since decision 0044, and in no release. Of 153 small programs of
+  this shape 77 went wrong, and none does now.
+- **A build from a profile of runs that came to a part of the script** (`DIFF_PROFILE=part`): the
+  recorded profile without a third of its sites. In the suite a script's runs come to all that the
+  next one does. With other data the next run goes where none has been, and there a build goes by the
+  text beside code that goes by what the runs met. Pull requests and the nights have it now.
+  (Internal.)
+- **What a register had goes when it gets something else, also where that's seldom.** In
+  `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
+  came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
+  for the next one that does. So a program that cuts a long list now and then had it twice. Now only
+  what every turn writes waits for the next turn. What it costs is 1.0002 of the instructions, in
+  the mean of twelve programs.
+- **`[0].repeat(n)` makes one list, whatever `n` is** (otmof-ops/cig-script#388). Machine code asks for
+  the literal's list with room for all that it's to have, and did so where the number stood right
+  behind it. A count that is worked out came after the list, which had room for one, and was made a
+  second time for the others. cig works such a count out first now, where the one item is a
+  constant, and machine code takes the count from wherever it is. A loop that makes rows of a
+  computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
+- **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
+  decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
+  a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was
+  started, by its length and times, and where that's the one that answers it says `image started`
+  and reads nothing. The first run of a script on a machine waited for that hash, while `cig` took
+  the same one beside it.
 - **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
   In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
   hangs on the tree alone. If the next function was made just when cig looked for what holds nothing
   but itself, the tree went, and `p` with it, and the program read freed memory. A script written
   for it shows that on a heap that fences what is freed, with such a look at every function. None
   did at the pace at which cig looks by itself. Now a body holds what may hang on nothing else while
-  the runtime makes a function.
+  the runtime makes a function. And `p` hangs on what it was read out of on the way the program
+  has come: a list that only another branch puts it into, and reads it from, doesn't hold it here.
 - **What a `finally` has written is known behind it, wherever it goes on.** One that is more than 256
   expressions, or has a function in it, is one block for all who come into it. The generator knew
   that a `try` leads into it, and not that its catch does. Where the interpreter ran a catch and a

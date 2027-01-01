@@ -26,19 +26,27 @@ impl Walk<'_> {
     pub(super) fn set(&mut self, b: &mut Builder, next: u32, r: u32, what: What, likely: Kinds) {
         self.has_another(r);
         let often = self.is_made(r);
+        // Nobody has to hold a number.
+        let by = match self.picture.is_a_number(what) {
+            true => By::Always,
+            false => By::Nobody,
+        };
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
         let waits = reg.has_something();
+        // What it had may lie there though not every way has brought it so.
+        let is_late = waits || reg.owns && reg.is_lent();
         *reg = Reg {
             what,
             null_of: None,
             stored: false,
             owns,
             likely,
-            by: By::Nobody,
+            by,
             from: None,
             older,
             waits,
+            is_late,
             counted: false,
             is_new: false,
         };
@@ -80,6 +88,8 @@ impl Walk<'_> {
     pub(super) fn came_out_of(&mut self, r: u32, of: Option<Value>, by: By) {
         if let (Some(at), Some(of)) = (self.block_in(r), of) {
             self.out_of.insert(at.index(), (of, by));
+            let (what, lies) = (at, true);
+            self.picture.is_read_out(ReadOut { what, of, by, lies });
         }
     }
 
@@ -183,18 +193,20 @@ impl Walk<'_> {
     }
 
     /// The registers that are lent what they have, and are read from `next` on. One that is
-    /// counted and about to be written has its holder already.
-    fn all_lent(&self, next: u32) -> Vec<u32> {
+    /// counted and about to be written has its holder already. And nobody has to mind what is lent
+    /// for good: a number, say, or one of the program's texts.
+    pub(super) fn all_lent(&self, next: u32) -> Vec<u32> {
         let is = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
-            reg.is_lent() && !reg.counted && self.is_live(next, *r)
+            let is_for_good = reg.by == By::Always;
+            reg.is_lent() && !is_for_good && !reg.counted && self.is_live(next, *r)
         };
         (0..self.g.flow.reg_count).filter(is).collect()
     }
 
     /// Each of the registers `due`, which are lent what they have, gets a holder of its own.
     /// The bytecode goes on at `at` if the body has to leave.
-    fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
+    pub(super) fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
         let owns = |r: &u32| self.picture.regs[*r as usize].owns;
         if b.is_cold() && due.iter().any(owns) {
             let due = self.with_what_hangs_there(at, due);
@@ -245,7 +257,8 @@ impl Walk<'_> {
     ///
     /// Of one that nobody reads again the picture says what its place had. Behind a way aside that
     /// may be something else: a call in place that the runtime ran an instruction of has its arguments
-    /// there.
+    /// there. And what a value was read out of counts if that was on the way here, and if it must lie
+    /// there still.
     fn hangs_on_a_place(&self, next: u32, r: u32) -> bool {
         let has = |q: usize, reg: &Reg, at: Value| {
             let its = reg.stored && self.is_live(next, q as u32) || reg.by == By::Always;
@@ -259,7 +272,10 @@ impl Walk<'_> {
             if regs.any(|(q, reg)| has(q, reg, block)) || ups.any(|up| up.at() == at) {
                 return true;
             }
-            at = self.out_of.get(&block.index()).map(|(of, _)| *of);
+            let mut out = self.picture.read_out.iter();
+            at = out
+                .find(|out| out.lies && out.what == block)
+                .map(|out| out.of);
         }
         false
     }
@@ -358,8 +374,9 @@ impl Walk<'_> {
         if what != What::Null {
             b.ins().store(bits, frame, Self::slot(r) + PAYLOAD);
         }
+        let owns = what.may_own() && !self.picture.is_a_number(what);
         let reg = &mut self.picture.regs[r as usize];
-        (reg.stored, reg.owns, reg.counted) = (true, what.may_own(), false);
+        (reg.stored, reg.owns, reg.counted) = (true, owns, false);
     }
 
     /// The register's place in the frame gets its value, if it has not got it, in
@@ -409,6 +426,7 @@ impl Walk<'_> {
             from: None,
             older: was.lies(),
             waits: was.has_something(),
+            is_late: false,
             counted: true,
             is_new: false,
         };

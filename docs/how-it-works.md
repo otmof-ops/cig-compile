@@ -390,6 +390,12 @@ which character a text is, by several in a row. An answer is kept in a variable 
 then and asked again, and a part of a condition may raise or change what the next one asks
 about. Machine code goes on where an answer leads (decision 0055).
 
+A **flat random mode** (`DIFF_FLAT_RANDOM=<seed>:<count>`) makes programs whose lists have
+items of one kind, until something else comes: whole numbers, floats, bools, or quotients,
+which are ints now and then. In half of them nobody can tell which kind that is. Such a list
+has its items without a kind for each, and machine code reads and writes them there
+(decision 0057).
+
 A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers
@@ -443,6 +449,15 @@ it's gone, replaced, taken out, and captured by other functions, and some let go
 that they were called through and go on. The runtime lets go of an object as soon as nobody but
 its own functions holds it, so somebody has to hold it as long as one of them runs.
 
+A **walkers random mode** (`DIFF_WALKERS_RANDOM=<seed>:<count>`) makes programs whose functions
+walk a list with a function that they're handed: thirty-two ways to write `each`, `fold` or
+`first`, called with a function that is written there, one with a name, one that lies in a
+variable, or now and then none. That variable gets another function wherever a script can write to
+it, in front of an error and behind one. Machine code has such a walk in the place of its call, with the
+function in it, and doesn't make that one where nobody would read it. So some of the walks give
+their function away, compare it, keep it or put another in its place, and errors come out of each
+of the calls.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out
@@ -484,7 +499,7 @@ A third build, `loops`, has what the program that ships has, and is
 audited as the others are: where the runtime may come into any loop, a
 loop's head never knows enough to be wrong about it.
 
-**From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
+**From a profile** (`DIFF_PROFILE=seen,lies,each,plan,marks,some,part`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or
 index instruction that saw one type an operand for that type alone,
 behind a test ([decision 0010](decisions/0010-guesses-in-the-generator.md)).
@@ -583,6 +598,13 @@ from the plan's, and one that left nothing out must be it byte for
 byte. A build with everything left out is the stage b program again
 and is not made; the scripts with a build in which something was left
 out and something kept have a floor (`some`).
+
+`DIFF_PROFILE=part` is the build from the recorded profile without a
+third of its sites, as if no run had come to those instructions. A
+script's own runs come to all that the next one does, in the suite. With
+other data the next run goes where none has been, and there the build
+goes by the text or by nothing, next to code that goes by what the runs
+met. The sites are chosen by the script's name, so a run repeats.
 The program that runs is then made once more by an analysis that lies
 (`cig_codegen::misled`): two of three kinds of value it names are others, and
 most field instructions are told a literal that made some other map. All it says

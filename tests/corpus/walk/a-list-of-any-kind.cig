@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Lists of whole numbers, floats or bools of which nobody can say that: they come out of a text, one
+# function gets lists of every kind, or something else is put into them. Each item has to be what it was,
+# and a list is one of values from there on.
+
+# Something else comes to a list, by a write, a push, or another name for it.
+pull gets(xs, i, v) {
+  stick other = xs
+  roll s = []
+  for k in 0..6 {
+    if k == 2 { xs[i] = v }
+    if k == 4 { other.push(v) }
+    s.push(xs[i] == v)
+    s.push(other[-1])
+  }
+  snuff [s, xs, other.len()]
+}
+for v in [5, 2.5, true, null, "text", [1]] {
+  exhale gets([1, 2, 3], 1, v), gets([1.5, 2.5, -0.0], -1, v), gets([true, false], 0, v)
+  exhale gets([1, "a", null], 1, v)
+}
+
+# One that runs empty keeps what it's for, until something else comes.
+pull refills(xs, first, second) {
+  roll all = []
+  for round in 0..3 {
+    while xs.len() > 0 { all.push(xs.pop()) }
+    if xs { all.push("there is something") }
+    xs.push(first)
+    xs.push(first)
+    if round == 1 { xs.push(second) }
+  }
+  snuff [all, xs, xs.pop(), xs.pop(), xs.pop()]
+}
+exhale refills([1, 2, 3], 4, 0.5), refills([0.5, 1.5], 2.5, 7), refills([false], true, "x"), refills([], 1, 2)
+
+# Out of a text, and in the hands of whoever takes anything.
+pull sum(xs, n) {
+  roll s = 0
+  for round in 0..n {
+    for i in 0..xs.len() { s += xs[i] }
+    for x in xs { s += x }
+  }
+  snuff s
+}
+pull doubles(xs) {
+  for i in 0..xs.len() { xs[i] = xs[i] + xs[i] }
+  roll last = null
+  for i in 0..xs.len() {
+    stick was = xs[i]
+    xs[i] = xs[xs.len() - 1 - i]
+    xs[xs.len() - 1 - i] = was
+    last = was
+  }
+  snuff [xs, last]
+}
+pull copies(xs) {
+  stick out = []
+  for x in xs { out.push(x) }
+  for i in 0..xs.len() { out.push(xs[i]) }
+  snuff out
+}
+pull same(xs, what) {
+  roll at = -1
+  for i in 0..xs.len() { if xs[i] == what { at = i } }
+  snuff at
+}
+for text in ["[1, 2, 3, 40]", "[0.5, 1.5, -0.0]", "[1, 2.5, 3]", "[]", "[7]", "[9007199254740993, -9223372036854775808]"] {
+  stick xs = json.parse(text)
+  exhale sum(json.parse("[1, 2.5]"), 3), copies(xs), same(xs, 3)
+  try { exhale doubles(json.parse(text)) } ashtray e { exhale e.message }
+  try { exhale sum(xs, 2) } ashtray e { exhale e.message }
+}
+exhale copies(json.parse("[true, false]")), copies(json.parse("[null, 1, \"a\", [2]]")), same(json.parse("[true, false]"), false)
+exhale doubles(json.parse("[\"a\", \"b\", \"c\"]")), sum(json.parse("[[1, 2], [3]]")[0], 2)
+
+# An index that names nothing, in lists of each kind.
+pull at(xs, i) {
+  try { snuff xs[i] } ashtray e { snuff e.message }
+}
+pull put(xs, i, v) {
+  try { xs[i] = v } ashtray e { snuff e.message }
+  snuff xs
+}
+for xs in [[1, 2], [0.5, 1.5], [true, false], [1, 0.5], [], json.parse("[3, 4]")] {
+  exhale at(xs, 1), at(xs, 2), at(xs, -2), at(xs, -3), put(xs, 2, 1), put(xs, -1, at(xs, 0)), put(xs, -4, 0.5)
+}
+
+# Lists that a builtin makes.
+pull made(xs, n) {
+  roll all = []
+  for i in 0..n {
+    all = [xs.map(pack(x) => x * 2), xs.map(pack(x) => x > 2), xs.filter(pack(x) => x != 2), xs + xs, xs.slice(1)]
+  }
+  snuff all
+}
+exhale made([1, 2, 3], 3), made([1.5, 2.0], 3), made([1, 2.5], 3)
+
+# A list that is changed while a loop goes over it.
+pull walked(xs, v) {
+  roll seen = []
+  for x in xs {
+    seen.push(x)
+    if seen.len() < 4 { xs.push(v) }
+    if seen.len() == 2 { xs[0] = v }
+  }
+  snuff [seen, xs]
+}
+for v in [9, 9.5, false, "z"] { exhale walked([1, 2, 3], v), walked([0.5, 1.5], v), walked([true, true], v) }
+
+# Whoever has read a list once knows how it lies. But only on the ways that come from there.
+pull read_before(xs, is_read) {
+  roll s = 0
+  if is_read { s = xs[0] }
+  s = s * 2 + xs[1]
+  for i in 0..xs.len() { s += xs[i] }
+  snuff s
+}
+for text in ["[1, 2, 3]", "[0.5, 1.5, 2.5]", "[1, 2.5, 3]"] {
+  exhale read_before(json.parse(text), true), read_before(json.parse(text), false)
+}
+
+# A loop goes over a list, and a function that it calls reads the same list and can't tell what it has.
+# The loop goes on with the item that comes next, whoever made the list one of values meanwhile.
+pull one_of(xs, i) { snuff xs[i] }
+pull looked_up(xs, i) {
+  roll last = null
+  for k in 0..i + 1 { last = xs[k] }
+  snuff last
+}
+pull read_meanwhile(xs, from) {
+  roll s = 0
+  roll n = 0
+  for x in xs {
+    s += x
+    if n >= from { s = s * 2 + one_of(xs, n) - looked_up(xs, xs.len() - 1 - n) }
+    n += 1
+  }
+  for x in xs { s += x }
+  snuff s
+}
+for text in ["[1, 2, 3, 4, 5]", "[0.5, 1.5, 2.5]", "[1, 2.5, 3]", "[]"] {
+  exhale read_meanwhile(json.parse(text), 0), read_meanwhile(json.parse(text), 2), read_meanwhile(json.parse(text), 9)
+}
+exhale one_of(["a", "b"], 1), looked_up([true, null], 0), read_meanwhile([1, 2, 3], 1)

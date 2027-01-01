@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A quotient by a thousand or more passes for a float, and a list of such has floats until a whole one
+# comes. Each function here gets its lists from the same two others and reckons with what is in them, so
+# machine code knows what they're for. In some lists nothing is whole, in some one in two or in sixteen
+# is, and in some all are.
+pull pushed(a, b, n) { stick xs = []; for i in 0..n { xs.push((i * a + b) / 1024) }; snuff xs }
+pull written(a, b) { snuff [b / 1024, (a + b) / 1024, (2 * a + b) / 1024, (3 * a + b) / 1024, (4 * a + b) / 1024] }
+
+pull sum(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i] }; snuff s }
+pull walk(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+pull from_the_end(xs) { roll s = 0; for i in 1..xs.len() + 1 { s = s * 0.5 - xs[0 - i] }; snuff s }
+pull pops(xs) { roll s = 0; while xs.len() > 1 { s = s * 0.5 - xs.pop() }; snuff [s, xs] }
+
+# One item is read, another one is written, which may be the same, and the first is read again.
+pull between(xs, j, v) {
+  roll s = 0
+  for i in 0..xs.len() {
+    stick x = xs[i]
+    xs[j] = v * 3
+    s += x * 2 - xs[i]
+  }
+  snuff [s, xs]
+}
+pull from_then_on(xs, v) {
+  for i in 0..xs.len() { if i > 2 { xs[i] = v } else { xs[i] += v } }
+  xs.push(v)
+  snuff [xs, xs[-1] * 2]
+}
+
+for kind in [[64, 1], [512, 0], [64, 0], [1024, 1024]] {
+  stick a = kind[0]
+  stick b = kind[1]
+  for xs in [pushed(a, b, 20), written(a, b)] { exhale sum(xs), walk(xs), from_the_end(xs), pops(xs) }
+  for v in [2048 / 1024, 1 / 1024] {
+    exhale between(pushed(a, b, 20), 7, v), between(written(a, b), 3, v)
+    exhale from_then_on(pushed(a, b, 9), v), from_then_on(written(a, b), v)
+  }
+}

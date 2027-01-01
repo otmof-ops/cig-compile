@@ -131,7 +131,7 @@ pub use backend::{BackEnd, For};
 pub use body::{
     bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_as,
     body_section_from, built_from, refusals_are_errors, Bodies, BodyOutcome, BodySection, Built,
-    HeldValue, Mode,
+    HeldValue, Mode, OLDER_WAY, SECOND_WAY,
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
@@ -639,6 +639,7 @@ fn section_from(
         is_left: !declared,
     };
     let functions = body::functions(&parsed).after(profile);
+    let functions = functions.if_declared(declared);
     let of = body::Source::of(&parsed, &functions, profile);
     let mut bodied = body::bodies_but(of, rule, to, mode, frames)?;
     let bodies = std::mem::take(&mut bodied.report);

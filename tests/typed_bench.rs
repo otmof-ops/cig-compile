@@ -154,7 +154,7 @@ fn guesses_of(file: &str, text: &str, rows: &[TypeRow]) -> String {
         let function = functions[f.index as usize];
         let (_, code) = bc::instr::decode_table(&function.instrs).expect("it decodes");
         for site in &f.sites {
-            let Seen::Operands { left, right } = &site.seen else {
+            let Seen::Operands { left, right, .. } = &site.seen else {
                 continue;
             };
             let op = code[site.pc as usize].map(|d| format!("{:?}", d.op));

@@ -60,10 +60,12 @@ impl Walk<'_> {
                 let (x, y) = (self.as_a_float(b, d.pc, x)?, self.as_a_float(b, d.pc, y)?);
                 self.reckon(b, d, What::Float(x), What::Float(y))
             }
-            // Numbers of which nobody knows whether they are ints are floats.
+            // Numbers of which nobody knows whether they are ints are floats, if the program has any
+            // that get here.
             (p, q)
                 if !self.is_aside
                     && self.g.seen.is_some()
+                    && self.has_floats(d.pc)
                     && [p, q].contains(&Is::Either)
                     && [p, q]
                         .iter()
@@ -84,6 +86,12 @@ impl Walk<'_> {
             }
             _ => self.mixed(b, d, x, y),
         }
+    }
+
+    /// [`crate::reach::Reach::has_floats`] of the instruction at `pc`.
+    fn has_floats(&self, pc: u32) -> bool {
+        let (func, at) = (self.g.function_at(pc), self.g.at(pc).pc);
+        self.g.reach.has_floats(func, at)
     }
 
     /// The function that rounds the quotient `d` makes, right behind it, if nobody else reads
@@ -172,18 +180,20 @@ impl Walk<'_> {
         Ok(true)
     }
 
+    /// The loop that the instruction at `pc` is in, by its first pc, if it has no others inside. One
+    /// that has turns seldom beside those.
+    pub(super) fn innermost(&self, pc: u32) -> Option<u32> {
+        let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(&pc));
+        let (first, end) = around.min_by_key(|(a, z)| z - a)?;
+        let is_inside = |(a, z): &(u32, u32)| first < a && z <= end;
+        (!self.loops.iter().any(is_inside)).then_some(*first)
+    }
+
     /// Two numbers that may be ints or floats are taken for floats, where one of them is a float:
     /// what comes of them is one then, and nobody has to ask it. Two ints go on aside, with the
     /// instruction at `pc`, and stay aside until the loop ends that this is in.
     fn takes_floats(&mut self, b: &mut Builder, pc: u32, x: Of, y: Of) -> Made<(Value, Value)> {
-        let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(&pc));
-        if let Some((first, end)) = around.min_by_key(|(a, z)| z - a) {
-            // One with loops inside turns seldom beside those.
-            let is_inside = |(a, z): &(u32, u32)| first < a && z <= end;
-            if !self.loops.iter().any(is_inside) {
-                self.seen.bets.insert(*first);
-            }
-        }
+        self.seen.bets.extend(self.innermost(pc));
         let (one, other) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
         let ((tx, bx), (ty, _)) = (self.parts(b, one), self.parts(b, other));
         let gives = b.declare_var(types::F64);
@@ -257,6 +267,13 @@ impl Walk<'_> {
         let met = |tag: u8| self.met(pc, &[(x, tag), (y, tag)]);
         let met_numbers = met(value::INT) || !is_rest && self.met_numbers(pc);
         let only_numbers = self.is_aside && are_numbers && !is_rest || met_numbers;
+        // The text says that one of them is a number, and nobody knows which. With a number only
+        // another number has a sum.
+        let gives_one = matches!(d.op, Op::ADD | Op::ADDK) && !only_numbers && {
+            let (func, at) = (self.g.function_at(pc), self.g.at(pc).pc);
+            let kinds = self.g.reach.leaves(func, at);
+            !kinds.is_none() && kinds.or(Kinds::NUMBER) == Kinds::NUMBER
+        };
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
         let is_one = [x, y].iter().any(|what| {
             let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
@@ -351,11 +368,36 @@ impl Walk<'_> {
 
         b.switch_to_block(miss);
         let next = self.g.code.get((pc + d.width) as usize).copied().flatten();
+        let grows = next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f));
+        // A number and anything else have no sum, and only numbers have a difference or a quotient.
+        let is_a_sum = matches!(d.op, Op::ADD | Op::ADDK);
+        let is_error = match d.op {
+            Op::ADD | Op::ADDK => is_one || gives_one,
+            Op::SUB | Op::SUBK | Op::DIV | Op::DIVK => true,
+            _ => false,
+        };
         if only_numbers {
             // Everybody says that these are numbers. So whatever comes of them is one, and nobody
             // has to ask whether it owns memory.
             self.guessed_wrong(b, pc);
-        } else if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
+        } else if is_error {
+            if is_a_sum && !is_one {
+                // If neither is a number the text was wrong.
+                let [p, q] = [tx, ty].map(|tag| {
+                    let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+                    b.ins().icmp_imm_s(IntCC::UnsignedLessThan, from, 2)
+                });
+                let one = b.ins().bor(p, q);
+                let none = b.ins().bxor_imm_s(one, 1);
+                self.leave_if(b, none, pc, true);
+            }
+            // The runtime says what's wrong, and nobody goes on from there. So it's no way that
+            // comes together with the others, and what they know stays known.
+            let was = self.picture.clone();
+            self.done_aside(b, d);
+            self.ends(b, self.g.at(pc).pc);
+            self.picture = was;
+        } else if grows {
             // A long text that grows where it goes is the interpreter's, who sees that place.
             // That's no failed guess. Behind it the second version takes whatever comes.
             let was = self.picture.clone();
@@ -369,12 +411,11 @@ impl Walk<'_> {
         }
         b.switch_to_block(on);
         let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
-        // Only numbers have a difference, a quotient or a remainder, and a sum with one of
-        // them.
+        // Where anything else is an error or has gone aside, these are numbers. A remainder is one,
+        // whoever finds it.
         let of_numbers = match d.op {
-            Op::SUB | Op::SUBK | Op::DIV | Op::DIVK | Op::MOD | Op::MODK => true,
-            Op::ADD | Op::ADDK => is_one || only_numbers,
-            _ => only_numbers,
+            Op::MOD | Op::MODK => true,
+            _ => only_numbers || is_error || grows,
         };
         if of_numbers {
             let (gives, _) = self.parts(b, what);
@@ -496,6 +537,61 @@ impl Walk<'_> {
         What::Any(b.use_var(gives.0), b.use_var(gives.1))
     }
 
+    /// `x / y` of two ints, of which one kind is expected: a float where it `is_part`, by a thousand or
+    /// more, and an int otherwise. The other one goes on aside. Where this is aside already both
+    /// come together again, and nobody made what isn't wanted.
+    fn mostly(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (x, y): (Value, Value),
+        whole: Value,
+        is_part: bool,
+    ) -> What {
+        let (exact, part) = (b.create_block(), b.create_block());
+        let (usual, other) = match is_part {
+            true => (part, exact),
+            false => (exact, part),
+        };
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(usual);
+        }
+        b.ins().brif(whole, exact, part);
+        let makes = |b: &mut Builder, block: Block| {
+            if block == exact {
+                return What::Int(b.ins().sdiv(x, y));
+            }
+            let (p, q) = (b.ins().fcvt_from_sint(x), b.ins().fcvt_from_sint(y));
+            What::Float(b.ins().fdiv(p, q))
+        };
+        if self.is_aside {
+            let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+            let on = b.create_block();
+            if b.is_cold() {
+                b.set_cold_block(on);
+            }
+            for block in [other, usual] {
+                b.switch_to_block(block);
+                let what = makes(b, block);
+                let (tag, bits) = self.parts(b, what);
+                b.def_var(gives.0, tag);
+                b.def_var(gives.1, bits);
+                b.ins().jump(on, &[]);
+            }
+            b.switch_to_block(on);
+            return What::Any(b.use_var(gives.0), b.use_var(gives.1));
+        }
+        b.switch_to_block(other);
+        let was = self.picture.clone();
+        let what = makes(b, other);
+        self.gives(b, d, what);
+        self.goes_aside(b, d.pc + d.width);
+        self.picture = was;
+        b.switch_to_block(usual);
+        makes(b, usual)
+    }
+
     fn reckon(&mut self, b: &mut Builder, d: &DecodedInstr, x: What, y: What) -> Made<()> {
         let pc = d.pc;
         if let (What::Int(x), What::Int(y)) = (x, y) {
@@ -521,26 +617,21 @@ impl Walk<'_> {
                             self.leave_if(b, part, pc, true);
                             What::Int(b.ins().sdiv(x, y))
                         }
-                        _ if self.is_aside => Self::quotient(b, x, y, whole),
                         _ => {
-                            // Nobody knows which: with an int the rest needs no question.
-                            let (exact, part) = (b.create_block(), b.create_block());
-                            b.set_cold_block(part);
-                            if b.is_cold() {
-                                b.set_cold_block(exact);
+                            // Nobody knows which: with an int the rest needs no question. But seldom
+                            // is it one where that is in a thousand parts or more.
+                            let (func, at) = (self.g.function_at(pc), self.g.at(pc).pc);
+                            let is_part = self.g.reach.is_part(func, at);
+                            if self.is_aside && !is_part {
+                                Self::quotient(b, x, y, whole)
+                            } else {
+                                self.mostly(b, d, (x, y), whole, is_part)
                             }
-                            b.ins().brif(whole, exact, part);
-                            b.switch_to_block(part);
-                            let was = self.picture.clone();
-                            let (p, q) = (b.ins().fcvt_from_sint(x), b.ins().fcvt_from_sint(y));
-                            let v = b.ins().fdiv(p, q);
-                            self.gives(b, d, What::Float(v));
-                            self.goes_aside(b, d.pc + d.width);
-                            self.picture = was;
-                            b.switch_to_block(exact);
-                            What::Int(b.ins().sdiv(x, y))
                         }
                     };
+                    if let What::Any(tag, _) = what {
+                        self.picture.is_number(tag);
+                    }
                     self.gives(b, d, what);
                     return Ok(());
                 }
@@ -550,11 +641,7 @@ impl Walk<'_> {
                 self.gives(b, d, What::Int(v));
                 return Ok(());
             }
-            let (v, over) = match op {
-                CheckedOp::Add => b.ins().sadd_overflow(x, y),
-                CheckedOp::Sub => b.ins().ssub_overflow(x, y),
-                CheckedOp::Mul => b.ins().smul_overflow(x, y),
-            };
+            let (v, over) = b.ins().checked(op, x, y);
             self.leave_if(b, over, pc, false);
             if self.picture.sums.len() == SUMS {
                 self.picture.sums.remove(0);
