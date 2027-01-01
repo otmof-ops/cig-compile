@@ -61,6 +61,22 @@ pub(super) fn ahead(parts: &BTreeMap<u32, Part>) -> BTreeMap<u32, Ahead> {
         }
     }
     let leads = |pc: &u32| from.get(pc).map(Vec::as_slice).unwrap_or_default();
+    // The blocks of each loop from which it goes on. The code of one that ends the function lies
+    // among them too.
+    let mut turns: BTreeMap<(u32, u32), BTreeSet<u32>> = BTreeMap::new();
+    for within in parts.values().filter_map(|part| part.within) {
+        turns.entry(within).or_insert_with(|| {
+            let (start, end) = within;
+            let (mut seen, mut open) = (BTreeSet::from([start]), vec![start]);
+            while let Some(pc) = open.pop() {
+                let own = leads(&pc)
+                    .iter()
+                    .filter(|from| (start..end).contains(*from));
+                open.extend(own.copied().filter(|from| seen.insert(*from)));
+            }
+            seen
+        });
+    }
     // The blocks that somebody asks for in any case: they have steps, or whoever comes there
     // has asked.
     let mut asks: BTreeSet<u32> = BTreeSet::new();
@@ -81,7 +97,7 @@ pub(super) fn ahead(parts: &BTreeMap<u32, Part>) -> BTreeMap<u32, Ahead> {
         all.clear();
         for (pc, part) in parts.iter().rev() {
             let ends = match asks.contains(pc) && !part.is_spent {
-                true => behind(parts, &all, &leads, (pc, part)),
+                true => behind(parts, &all, (&leads, &turns), (pc, part)),
                 false => 0,
             };
             let begins = match bare.contains(pc) {
@@ -110,11 +126,15 @@ pub(super) fn ahead(parts: &BTreeMap<u32, Part>) -> BTreeMap<u32, Ahead> {
 /// the rest, which an `if` does whose condition holds. But where all of them do something and
 /// nobody else leads there it's the most, and the others give back.
 ///
-/// A way that hardly any run takes isn't looked at, nor the one that ends a loop.
+/// A way that hardly any run takes isn't looked at, nor one that ends a loop, or the function in
+/// the middle of it: a loop's turns are what counts.
 fn behind<'a>(
     parts: &BTreeMap<u32, Part>,
     all: &BTreeMap<u32, Ahead>,
-    leads: &impl Fn(&u32) -> &'a [u32],
+    (leads, turns): (
+        &impl Fn(&u32) -> &'a [u32],
+        &BTreeMap<(u32, u32), BTreeSet<u32>>,
+    ),
     (pc, part): (&u32, &Part),
 ) -> i64 {
     let is_seldom = |to: &&u32| parts.get(to).is_some_and(|part| part.is_seldom);
@@ -122,8 +142,8 @@ fn behind<'a>(
     if to.is_empty() {
         to = part.to.iter().collect();
     }
-    if let Some((start, end)) = part.within {
-        let stays = |to: &&u32| (start..end).contains(*to);
+    if let Some(own) = part.within.and_then(|within| turns.get(&within)) {
+        let stays = |to: &&u32| own.contains(*to);
         if to.iter().any(stays) {
             to.retain(stays);
         }
@@ -223,6 +243,27 @@ mod tests {
         assert_eq!(
             ends_and_begins(&blocks, &[(1, 5)]),
             [(0, 6), (6, 0), (3, 0)]
+        );
+    }
+
+    #[test]
+    fn a_turn_takes_what_it_needs_and_a_return_in_the_middle_asks_for_itself() {
+        // The question at the top, and one in the turn whose answer returns.
+        let blocks = [
+            (1, "!1", &[2, 9][..]),
+            (2, "2", &[3, 4]),
+            (3, "7", &[]),
+            (4, "4", &[1]),
+            (9, "3", &[]),
+        ];
+        assert_eq!(
+            ends_and_begins(&blocks, &[(1, 5)]),
+            [(0, 6), (6, 4), (7, 0), (4, 0), (3, 0)]
+        );
+        // In no loop it's the most of the two, and the other way gives back.
+        assert_eq!(
+            ends_and_begins(&blocks, &[]),
+            [(0, 9), (9, 7), (7, 0), (4, 0), (3, 0)]
         );
     }
 
