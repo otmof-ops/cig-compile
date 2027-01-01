@@ -66,7 +66,7 @@ pub fn install(words: Vec<String>) {
             .location()
             .map(|l| format!("{}:{}:{}", crate_relative(l.file()), l.line(), l.column()))
             .unwrap_or_else(|| "?".to_string());
-        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        let backtrace = cigscript::crash::backtrace();
         let _ = std::panic::catch_unwind(|| record(&message, &location, &backtrace));
     }));
 }

@@ -115,7 +115,9 @@
 //! no file is opened, and no environment variable and no clock is read.
 //! The profile is input like the rest. Nothing is written to standard
 //! output before the whole answer exists. `--versions` reads one file,
-//! this executable's own, and its last line is that file's BLAKE3.
+//! this executable's own, and its last line is that file's BLAKE3. With
+//! `--file <MARK>` it's told which file was started, by its length and
+//! times, and where that is this one the last line says so and nothing is read.
 //!
 //! Exit status: 0 done; 2 usage; 3 the input was not accepted (a module
 //! that does not parse, whose hash does not match, of another format
@@ -125,13 +127,15 @@
 //! module); 4 the generator failed on it, or the lowering did; 1
 //! standard input or standard output failed.
 
-// cig's heap and its copies, on a static build: what the interpreter needs
-// of an allocator a compiler needs as much.
+// cig's heap, its copies and its first instructions, on a static build: what the
+// interpreter needs of an allocator a compiler needs as much, and it starts as often.
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
 #[cfg(target_env = "musl")]
 cig_copy::take_compare!();
+cigscript::begins_at_once!();
+cigscript::unwinds_quietly!();
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -216,7 +220,8 @@ after the other. The answer is the same with any number.
 #[derive(Debug, PartialEq, Eq)]
 enum Ask {
     Help,
-    Versions,
+    /// `--versions`, and the mark of the file that was started, where `--file` says it.
+    Versions(Option<String>),
     Bodies(Compile),
     Entries(Compile),
 }
@@ -289,6 +294,10 @@ fn main() -> ExitCode {
     if std::env::var("CIGCOMPILE_REFUSED").is_ok_and(|v| v == "error") {
         cig_codegen::refusals_are_errors();
     }
+    // For ci/build-release.py, which has a release crash to see that it's one line.
+    if std::env::var("CIG_INTERNAL_PANIC").is_ok_and(|v| v == "cig-cherry") {
+        panic!("deliberate test panic (CIG_INTERNAL_PANIC=cig-cherry)");
+    }
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
@@ -299,7 +308,7 @@ fn main() -> ExitCode {
     };
     match ask {
         Ok(Ask::Help) => answer(HELP.as_bytes()),
-        Ok(Ask::Versions) => answer(versions().as_bytes()),
+        Ok(Ask::Versions(started)) => answer(versions(started.as_deref()).as_bytes()),
         Ok(Ask::Bodies(ask)) => {
             cig_codegen::use_threads(ask.threads);
             // For the suite: what is read in the program's text is wrong.
@@ -324,12 +333,22 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         None => return Err("no command: `--versions`, `bodies` or `entries`".to_string()),
         Some("--help" | "-h") => return Ok(Ask::Help),
         Some("--versions") => {
+            let started = match rest.next() {
+                None => None,
+                Some("--file") => {
+                    let mark = rest.next().ok_or("`--file` needs a file's mark")?;
+                    Some(mark.to_string())
+                }
+                Some(more) => {
+                    return Err(format!(
+                        "`--versions` takes `--file` alone, and `{more}` follows it"
+                    ))
+                }
+            };
             return match rest.next() {
-                None => Ok(Ask::Versions),
-                Some(more) => Err(format!(
-                    "`--versions` takes nothing, and `{more}` follows it"
-                )),
-            }
+                None => Ok(Ask::Versions(started)),
+                Some(more) => Err(format!("nothing goes behind `--file`, and `{more}` does")),
+            };
         }
         Some(command @ ("bodies" | "entries")) => command,
         Some(other) => {
@@ -525,16 +544,26 @@ fn set<T: Copy>(
     }
 }
 
-/// The BLAKE3 of this executable's own file, or `None` where it cannot be
-/// read. On Linux the file that runs is read, whatever lies at its path by
-/// now. It is the hash `cig` takes of the file it starts, so `cig` can see
-/// that the two are one file. A piece at a time: a buffer for the whole
-/// file, 19 MB, costs as much as the hash.
-fn image() -> Option<String> {
+/// Which file this executable is: `started` where it is the one that was started, which has the
+/// mark `started`. Else the BLAKE3 of its bytes, or `None` where it cannot be read. On Linux the
+/// file that runs is read, whatever lies at its path by now.
+///
+/// `cig` takes the hash of the file that it starts. So it sees that the two are one file, or that
+/// it has started a launcher, and which compiler is behind that. Where they are one it needs no
+/// hash for it, which takes ten milliseconds, and a run is waiting for this answer. A piece at a
+/// time: a buffer for the whole file, 24 MB, costs as much as the hash.
+fn image(started: Option<&str>) -> Option<String> {
     #[cfg(target_os = "linux")]
     let file = std::path::PathBuf::from("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
     let file = std::env::current_exe().ok()?;
+    let is_that = |started: &str| {
+        let own = cigscript::burn::nativecache::Mark::of(&file);
+        own.is_ok_and(|own| own.written() == started)
+    };
+    if started.is_some_and(is_that) {
+        return Some("started".to_string());
+    }
     let mut hasher = blake3::Hasher::new();
     hasher.update_reader(std::fs::File::open(file).ok()?).ok()?;
     Some(hasher.finalize().to_hex().to_string())
@@ -552,8 +581,9 @@ fn generator(by: BackEnd) -> String {
 /// a value a line, and last which executable it is ([`image`]). `cig
 /// cherry warm` knows a compiler by its file's bytes and by this answer.
 /// Where what it starts is a launcher, whose own file stays the same when
-/// the compiler behind it changes, that last line is what differs.
-fn versions() -> String {
+/// the compiler behind it changes, that last line is what differs. `started`
+/// is the mark of the file that `cig` has started, where it says so.
+fn versions(started: Option<&str>) -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
     // The machine this runs on, which is the one `cig` asks for.
     let here = Arch::host().unwrap_or(Arch::X86_64);
@@ -585,7 +615,7 @@ fn versions() -> String {
     for by in BackEnd::ALL {
         said.push_str(&format!("backend {} {}\n", by.name(), generator(by)));
     }
-    if let Some(image) = image() {
+    if let Some(image) = image(started) {
         said.push_str(&format!("image {image}\n"));
     }
     said
@@ -1124,7 +1154,11 @@ mod tests {
 
     #[test]
     fn a_command_line_is_read_as_the_interface_gives_it() {
-        assert_eq!(asked(&["--versions"]), Ok(Ask::Versions));
+        assert_eq!(asked(&["--versions"]), Ok(Ask::Versions(None)));
+        assert_eq!(
+            asked(&["--versions", "--file", "1:2.3:4.5"]),
+            Ok(Ask::Versions(Some("1:2.3:4.5".to_string())))
+        );
         assert_eq!(asked(&["--help"]), Ok(Ask::Help));
         assert_eq!(
             asked(&["bodies", "--arch", "aarch64"]),
@@ -1163,6 +1197,8 @@ mod tests {
             &["bodies", "--arch", "x86-64", "--rule", "none"],
             &["bodies", "--arch=x86-64"],
             &["--versions", "--report"],
+            &["--versions", "--file"],
+            &["--versions", "--file", "1:2.3:4.5", "--report"],
             &["bodies", "--arch", "x86-64", "--backend", "llvm"],
             &["bodies", "--arch", "x86-64", "--backend", "own"],
             &["bodies", "--arch", "x86-64", "--backend"],
@@ -1290,7 +1326,7 @@ mod tests {
         // The help names `--try` and not `--model`, and the versions say
         // that `--try` is understood.
         assert!(HELP.contains("--try <I>") && !HELP.contains("--model"));
-        assert!(versions().contains("\ntry 1\n"));
+        assert!(versions(None).contains("\ntry 1\n"));
     }
 
     /// The line for a function that was to be tried says which body the
@@ -1390,7 +1426,7 @@ mod tests {
             with(&["--threads", "2", "--threads", "2"]).unwrap_err(),
             "`--threads` is given twice"
         );
-        assert!(versions().contains("\nthreads 1\n"));
+        assert!(versions(None).contains("\nthreads 1\n"));
     }
 
     /// `--running` takes functions by their index, once, with `--auto`.

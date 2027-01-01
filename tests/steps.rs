@@ -42,6 +42,10 @@
 //! A call that machine code leaves to the VM is as quiet: the function that is called has
 //! its machine code all the same, so not a step is missing. The run says how many calls it
 //! was, and one program is held to a number here, compiled and by a warmed `cig run`.
+//!
+//! And as quiet is a function that the compiler makes a plainer way than the others, since the
+//! usual one had no room for it or was refused. It does the same steps in machine code, and more slowly.
+//! None of the suite's is made so but for those that are named here ([`LONG`]).
 
 #![cfg(all(
     target_os = "linux",
@@ -49,7 +53,7 @@
 ))]
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
@@ -199,6 +203,12 @@ pull count(x) { seen = x }
 pull refuse(x) { cough x }
 pull over(a, b) { snuff a / b }
 pull tried(a, b) { try { snuff a / b } ashtray { snuff 1 } }
+pull each(xs, f) { for x in xs { f(x) } }
+pull fold(xs, t, f) { for x in xs { t = f(t, x) }; snuff t }
+pull each_of(o, f) { each(o.all, f) }
+pull until(xs, f) { for x in xs { if f(x) { snuff x } }; snuff null }
+pull kept(xs, f) { roll all = []; for x in xs { all.push(f(x)) }; snuff all }
+pull added(xs) { roll t = 0; each(xs, pack(x) { t += x }); snuff t }
 ";
 
 /// The loops, with so many turns each, written into `folder`: a program for each kind of value that
@@ -280,6 +290,9 @@ fn run_with(
         .env("CIG_WARM", "off")
         .env("CIG_MAX_STEPS", "0")
         .env("CIG_INTERNAL_NATIVE_STATS", home.join("stats"))
+        // A function that the compiler gives up is made a plainer way, right and slower. Here it's
+        // an error.
+        .env("CIGCOMPILE_REFUSED", "error")
         .envs(more.iter().copied())
         .stdin(Stdio::null());
     if bodies == Bodies::Every {
@@ -289,6 +302,7 @@ fn run_with(
     let said = String::from_utf8_lossy(&out.stderr);
     let printed = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "{}: {said}{printed}", program.name);
+    assert!(!said.contains("is refused: "), "{}: {said}", program.name);
     printed
 }
 
@@ -538,6 +552,81 @@ fn all_programs(cig: Option<&Path>) -> Vec<Program> {
     let least = if cig.is_some() { 60 } else { 30 };
     assert!(programs.len() >= least, "{} programs", programs.len());
     programs
+}
+
+/// The functions that are longer than a body of the usual sort may be, where each function of their
+/// program gets one: `fn0` is the top level. The plan gives them none, so in no build that ships.
+const LONG: [&str; 3] = [
+    "cig-orchestrator/orchestrate fn0 Every",
+    "cig-orchestrator/run fn0 Every",
+    "walk/a-value-that-moves fn0 Every",
+];
+
+/// A function that the compiler gives up is made a plainer way: right, and slower wherever it goes.
+/// No output shows it, and no count of steps. The function's line in a report says so. In builds as they
+/// ship, and with a body for every function, for both machines that machine code is made for, none of the
+/// suite's programs has such a function but those of [`LONG`], and those do.
+#[test]
+fn a_function_is_made_a_plainer_way_only_if_it_is_named() {
+    use cig_codegen::{
+        script_section_from, BackEnd, For, Mode, Rule, ALONE_WAY, OLDER_WAY, SECOND_WAY,
+    };
+    let cig = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from);
+    let own = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let corpus = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus"));
+    let mut programs = all_programs(cig.as_deref());
+    programs.extend(scripts(corpus, "corpus"));
+    for entry in std::fs::read_dir(corpus).expect("the scripts") {
+        let folder = entry.expect("an entry").path();
+        let name = folder.file_name().expect("a name").to_string_lossy();
+        if folder.is_dir() && name != "walk" {
+            programs.extend(scripts(&folder, &name));
+        }
+    }
+    programs.extend(loops(own.path(), TURNS));
+    let made = of_each(&programs, |program| {
+        let source = std::fs::read_to_string(&program.file).expect("a script");
+        let parsed = cigscript::syntax::parse(&source).ok()?;
+        if !cigscript::check::check(&parsed, &[]).errors.is_empty() {
+            return None;
+        }
+        let level = cigscript::lower::DEFAULT_LEVEL;
+        let lowered = cigscript::lower::lowered_with_cir(&parsed, "", level).ok()?;
+        let (mut plain, mut bodies) = (BTreeMap::new(), 0);
+        for arch in [cig_native::Arch::X86_64, cig_native::Arch::Aarch64] {
+            let to = For {
+                arch,
+                by: BackEnd::Flint,
+            };
+            for rule in [Rule::Loops, Rule::Every] {
+                let made = script_section_from(&lowered, to, rule, Mode::SHIPS, None);
+                let made = made.unwrap_or_else(|e| panic!("{}: {e}", program.name));
+                for one in made.bodies.iter().filter(|one| one.compiled) {
+                    bodies += 1;
+                    let is_plain = |said: &&String| {
+                        let plainer = [OLDER_WAY, SECOND_WAY, ALONE_WAY];
+                        plainer.iter().any(|way| said.starts_with(way))
+                    };
+                    if let Some(said) = one.narrowed.iter().find(is_plain) {
+                        let which = format!("{} fn{} {rule:?}", program.name, one.func);
+                        plain.insert(which, format!("{arch:?}: {said}"));
+                    }
+                }
+            }
+        }
+        Some((plain, bodies))
+    });
+    let mut plain = BTreeMap::new();
+    let mut bodies = 0;
+    for (its, n) in made.into_iter().flatten() {
+        plain.extend(its);
+        bodies += n;
+    }
+    let named = BTreeSet::from(LONG.map(str::to_string));
+    let found: BTreeSet<String> = plain.keys().cloned().collect();
+    assert_eq!(found, named, "{plain:#?}");
+    println!("{bodies} bodies");
+    assert!(bodies > 5_000, "{bodies}");
 }
 
 /// A program's row of the table.

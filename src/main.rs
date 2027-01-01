@@ -42,13 +42,15 @@ use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-// cig's heap and its copies, on a static build: what the interpreter needs
-// of an allocator a compiler needs as much.
+// cig's heap, its copies and its first instructions, on a static build: what the
+// interpreter needs of an allocator a compiler needs as much, and it starts as often.
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
 #[cfg(target_env = "musl")]
 cig_copy::take_compare!();
+cigscript::begins_at_once!();
+cigscript::unwinds_quietly!();
 
 #[derive(Parser)]
 #[command(
@@ -424,6 +426,10 @@ fn main() {
 }
 
 fn run() -> i32 {
+    // For ci/build-release.py, which has a release crash to see that it names this function.
+    if std::env::var("CIG_INTERNAL_PANIC").is_ok_and(|v| v == "cigcompile") {
+        panic!("deliberate test panic (CIG_INTERNAL_PANIC=cigcompile)");
+    }
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
