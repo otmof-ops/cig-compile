@@ -1,0 +1,13 @@
+# Four words go into lists by their first letter.
+stick words = ["ash", "box", "art", "bar"]
+roll s = 0
+for turn in 0..700000 {
+  stick by = {}
+  for w in words {
+    stick k = w[0]
+    if not by.has(k) { by[k] = [] }
+    by[k].push(w)
+  }
+  s += by["a"].len()
+}
+exhale s

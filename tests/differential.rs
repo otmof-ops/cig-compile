@@ -223,6 +223,8 @@ mod called;
 mod fenced;
 #[path = "differential/fields.rs"]
 mod fields;
+#[path = "differential/flat.rs"]
+mod flat;
 #[path = "differential/gaining.rs"]
 mod gaining;
 #[path = "differential/gen.rs"]
@@ -251,6 +253,8 @@ mod moved;
 mod nested;
 #[path = "differential/objects.rs"]
 mod objects;
+#[path = "differential/ordered.rs"]
+mod ordered;
 #[path = "differential/outlives.rs"]
 mod outlives;
 #[path = "differential/placed.rs"]
@@ -1007,6 +1011,10 @@ fn suite() {
     // Random programs that ask one thing after the other ([`told`]):
     // DIFF_TOLD_RANDOM=<seed>:<count>.
     jobs.extend(seeds("TOLD").map(Job::ToldRandom));
+    // Random programs that compare the same things again ([`ordered`]).
+    jobs.extend(seeds("ORDERED").map(Job::OrderedRandom));
+    // Random programs whose lists have items of one kind ([`flat`]).
+    jobs.extend(seeds("FLAT").map(Job::FlatRandom));
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
     jobs.extend(seeds("GRIDS").map(Job::GridsRandom));
@@ -1768,6 +1776,10 @@ enum Job {
     MovedRandom(u64),
     /// `DIFF_TOLD_RANDOM`'s program of this seed.
     ToldRandom(u64),
+    /// `DIFF_ORDERED_RANDOM`'s program of this seed.
+    OrderedRandom(u64),
+    /// `DIFF_FLAT_RANDOM`'s program of this seed.
+    FlatRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
     /// `DIFF_TREES_RANDOM`'s program of this seed.
@@ -1912,6 +1924,19 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::ToldRandom(seed) => {
             let family = ("program of questions", told::random_case as MakeCase);
             let stmts = told::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::OrderedRandom(seed) => {
+            let family = ("program of comparisons", ordered::random_case as MakeCase);
+            let stmts = ordered::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::FlatRandom(seed) => {
+            let family = (
+                "program of lists of one kind",
+                flat::random_case as MakeCase,
+            );
+            let stmts = flat::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::GridsRandom(seed) => {
@@ -4726,7 +4751,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
 /// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_WALKERS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
-/// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_LOOPED_RANDOM`, `DIFF_TOLD_RANDOM`, `DIFF_ORDERED_RANDOM`, `DIFF_FLAT_RANDOM`) and not one of
+/// the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4744,6 +4770,8 @@ fn generated(case: &Case) -> bool {
         "lenders-random/",
         "moved-random/",
         "told-random/",
+        "ordered-random/",
+        "flat-random/",
         "grids-random/",
         "trees-random/",
         "turning-random/",

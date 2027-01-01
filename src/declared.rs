@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, HashMap};
 use cig_codegen::flow::{self, Flow};
 use cig_codegen::types::{self, Seeds, Ty, Types};
 use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use cig_native::value;
 use cigarscript::prepare::{Tag, TypeRow, What};
 use cigscript::cig_bytecode as bc;
@@ -381,7 +381,12 @@ fn sites_of(f: &bc::Function, rows: &Rows) -> Vec<Site> {
         if left_declared || right_declared {
             sites.push(Site {
                 pc: d.pc,
-                seen: Seen::Operands { left, right },
+                seen: Seen::Operands {
+                    left,
+                    right,
+                    // What is declared says nothing of how a list lies.
+                    lists: Lists::NONE,
+                },
             });
         }
     }
@@ -548,7 +553,7 @@ mod tests {
             .filter(|f| f.index == index as u32)
             .flat_map(|f| &f.sites)
             .map(|site| {
-                let Seen::Operands { left, right } = &site.seen else {
+                let Seen::Operands { left, right, .. } = &site.seen else {
                     panic!("a record that is not of operands: {site:?}");
                 };
                 assert!(left.len() == 1 && right.len() <= 1, "{site:?}");

@@ -1,0 +1,9 @@
+# An empty list in each turn, which nothing is ever put into.
+roll s = 0
+for turn in 0..10000000 {
+  roll bad = []
+  if turn < 0 { bad.push(turn) }
+  stick r = [0.5, bad]
+  s += r.len()
+}
+exhale s

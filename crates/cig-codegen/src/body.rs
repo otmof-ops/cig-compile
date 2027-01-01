@@ -276,6 +276,12 @@ const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
 const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
 const HLP_NEW_FUNCTION: i32 = cig_native::layout::HELPERS_NEW_FUNCTION as i32;
+const HLP_ITEM_OF: i32 = cig_native::layout::HELPERS_ITEM_OF as i32;
+const HLP_NEW_FLAT: i32 = cig_native::layout::HELPERS_NEW_FLAT as i32;
+const HLP_SETTLES: i32 = cig_native::layout::HELPERS_SETTLES as i32;
+const HLP_APPEND: i32 = cig_native::layout::HELPERS_APPEND as i32;
+const HLP_PUT_OVER: i32 = cig_native::layout::HELPERS_PUT_OVER as i32;
+const HLP_MADE_PLAIN: i32 = cig_native::layout::HELPERS_MADE_PLAIN as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -1346,6 +1352,9 @@ pub struct Built {
     /// The other calls that are written in place, and the ones inside of
     /// those: the rows of the body's tables ([`crate::splice`]).
     pub placed: Vec<Placed>,
+    /// The pcs whose instruction makes a list of numbers or bools, or expects one, as far as the
+    /// program and its runs say ([`crate::reach`]). Of a function that gets no body, too.
+    pub flat: Vec<u32>,
 }
 
 /// One value of a register that a build holds on a guess
@@ -1406,6 +1415,7 @@ pub fn built_from(
             resumes: Vec::new(),
             in_place: Vec::new(),
             placed: Vec::new(),
+            flat: callees.reach.flat(func, f.instrs.len() as u32),
         };
         if let Ok((flow, laid)) = laid {
             built.asked = true;
@@ -8059,8 +8069,10 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// and the records of calls stay where they are, and a call hands over where the function's are, the
 /// steps that are left and the record that the caller has written ([`called`]). From interface 22 on
 /// a body may say of a register of a call in place that nobody has made the function it would have
-/// ([`Spliced::rows`]).
-const _: () = assert!(cig_native::INTERFACE == 22);
+/// ([`Spliced::rows`]). From interface 23 on whole numbers, floats and bools lie in a list by
+/// themselves. The runtime makes room for one more, puts in one of another kind, or makes a list one of
+/// values, with no frame.
+const _: () = assert!(cig_native::INTERFACE == 23);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -8157,7 +8169,7 @@ fn popped_from(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
 
 /// Whether `d` is a method call machine code has a form for: a `push`
 /// of one value (`xs.push(v)`), which a list answers.
-fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
+pub(crate) fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
     has_one(f, d, "push")
 }
 

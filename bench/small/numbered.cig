@@ -1,0 +1,5 @@
+# Four words with their places.
+stick words = ["ash", "box", "art", "bar"]
+roll s = 0
+for turn in 0..1500000 { for p in words.enumerate() { s += p[0] * p[1].len() } }
+exhale s

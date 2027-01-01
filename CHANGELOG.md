@@ -5,6 +5,36 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Two numbers are asked once which they are** (otmof-ops/cig-script#388; decision 0060). In
+  `if a == b { .. } if a < b { .. }` the second comparison asked both sides again whether they are
+  ints or floats, and two floats took the long way for two numbers of any kind. Two ints and two
+  floats go ways of their own now, and the next comparison has a version for each. What a small
+  function gives as -1, 0 or 1 isn't compared again behind its call. And a value that lies in the
+  frame as well is taken along in its register from block to block. Sorting 3,000 numbers by such
+  a function takes 0.93 of the cycles with ints, 0.88 with floats and 0.96 with both mixed, and CD
+  of Are We Fast Yet 0.94. A loop that looks for the largest of a list of floats out of a JSON text
+  takes 0.56, and one that looks for the two largest 0.48.
+- **A list of one kind is read where its numbers lie** (otmof-ops/cig-script#388; decision 0057). A
+  list whose items are all whole numbers, all floats or all bools has them as such since interface
+  23, eight bytes each or one, with nothing in front that says what they are. Machine code knows by
+  what a program puts into its lists which of them do, and one comparison answers whether there is
+  such an item and what kind it has. Where nobody can tell it's made a list of values once, in
+  front of the loop, and the loop is what it was. A list out of a JSON text has values from the
+  beginning. Sieve of Are We Fast Yet takes 0.80 of its cycles, Queens 0.86, two tables of numbers
+  multiplied 0.82, and the sieve of `bench/compute` 0.56. `map` and `filter` put each number where
+  it belongs at once.
+- **Lists of a few items have a benchmark of their own** (decision 0057, section 11). One of these
+  takes a few tens of cycles from its making to its end, so what it costs shows in no larger
+  program. `bench/small` has 38 programs of a few lines that each make, hand over or read such a
+  list in every turn, and `pairs.py` sets two builds beside each other. With numbers as such they
+  take 0.946 of the cycles in the mean where `cigcompile` builds them, and 0.941 under
+  `cig run`.
+- **A float that is only moved goes through an integer register** (decision 0057, section 9). One that
+  was stored a moment ago came back five cycles later than a whole number does. Neighbors that
+  change places in a list of floats take 0.39 of the cycles.
+- **What is added to a number is one** (decision 0057, section 8). A sum of a number and something
+  of which nobody knows anything is a number or an error, so what holds such a sum needs no holder
+  and no question whether it owns memory.
 - **A function keeps its machine code where another way reads the same value out of something else**
   (otmof-ops/cig-script#388; decision 0036, section 10). In `y = z.f; x = y.l; z.f = null` nobody has
   `y` but the field, so `x` is held by itself before that gets something else. If the function put `y`

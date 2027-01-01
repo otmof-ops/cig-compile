@@ -356,10 +356,83 @@ pub(super) struct Keys {
     pub(super) within: u32,
 }
 
-/// A list that was looked into.
+/// How the items of a list lie in it: as values, or as numbers or bools that are all of one kind.
+/// Of those nothing in front of each says what it is (cig-script's decision 0056).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Form {
+    Values,
+    Ints,
+    Floats,
+    Bools,
+}
+
+impl Form {
+    pub(super) const ALL: [Form; 4] = [Form::Values, Form::Ints, Form::Floats, Form::Bools];
+
+    /// How a list lies whose items are all of this kind.
+    pub(super) fn of(kinds: Kinds) -> Form {
+        match tag_of(kinds) {
+            Some(value::INT) => Form::Ints,
+            Some(value::FLOAT) => Form::Floats,
+            Some(value::BOOL) => Form::Bools,
+            _ => Form::Values,
+        }
+    }
+
+    /// What each item is, where the form says it.
+    pub(super) fn tag(self) -> Option<u8> {
+        match self {
+            Form::Values => None,
+            Form::Ints => Some(value::INT),
+            Form::Floats => Some(value::FLOAT),
+            Form::Bools => Some(value::BOOL),
+        }
+    }
+
+    /// What the runtime calls it, where it makes a list of that form
+    /// ([`cig_native::Helpers::new_flat`]).
+    pub(super) fn kind(self) -> Option<u16> {
+        match self {
+            Form::Values => None,
+            Form::Ints => Some(block::INTS),
+            Form::Floats => Some(block::FLOATS),
+            Form::Bools => Some(block::BOOLS),
+        }
+    }
+
+    /// How many bytes an item takes.
+    pub(super) fn size(self) -> i64 {
+        match self {
+            Form::Values => value::SIZE as i64,
+            Form::Ints | Form::Floats => 8,
+            Form::Bools => 1,
+        }
+    }
+
+    /// So many items a list has room for that is made for its first ones, as the runtime gives one
+    /// with the first push: 64 bytes of them.
+    pub(super) fn first_ones(self) -> usize {
+        64 / self.size() as usize
+    }
+
+    /// Where a list says how many items it has, if they lie so. It's zero there if not.
+    pub(super) fn length(self) -> i32 {
+        let at = match self {
+            Form::Values => block::LIST_LEN,
+            Form::Ints => block::LIST_INTS,
+            Form::Floats => block::LIST_FLOATS,
+            Form::Bools => block::LIST_BOOLS,
+        };
+        at as i32
+    }
+}
+
+/// A list that was looked into, for items that lie in one form. Of a list that has another one
+/// it says that there are none, and that's what an index is held against.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct List {
     pub(super) block: Value,
+    pub(super) form: Form,
     pub(super) items: Value,
     pub(super) len: Value,
 }
@@ -368,6 +441,10 @@ pub(super) struct List {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Item {
     pub(super) block: Value,
+    pub(super) form: Form,
+    /// The list may be one of values. Then the item there is of the kind that the form says, and
+    /// `at` is where its word lies, behind that.
+    pub(super) or_a_value: bool,
     pub(super) index: Value,
     pub(super) at: Value,
     pub(super) holds: Holds,
@@ -443,12 +520,46 @@ pub(super) struct Up {
     pub(super) holds: Holds,
 }
 
+/// A loop over a list, and how that lies for all that the text says, or the runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Over {
+    /// The loop's first pc.
+    pub(super) pc: u32,
+    /// The register with the list.
+    pub(super) r: u32,
+    pub(super) form: Form,
+    /// Whether the list may be made one of values while the loop runs. Nothing in the loop writes to
+    /// it, or else the loop has a copy. But the loop may have the list that others have, and somebody
+    /// reads it who can't tell how his lists lie
+    /// ([`Reach::may_be_made_plain`](crate::reach::Reach::may_be_made_plain)).
+    pub(super) may_be_made_plain: bool,
+}
+
+/// Of so many lists a picture knows that they are lists of values ([`Picture::plain`]).
+const PLAIN: usize = 16;
+
+/// A list that is known to be one of values, whether it has any or not.
+///
+/// It chooses how its items lie when it gets its first memory. So one that has memory for values is a
+/// list of these `for_good`, whoever runs. Any other may have none yet, and is one of values until
+/// somebody puts something into it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Plain {
+    pub(super) block: Value,
+    pub(super) for_good: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Picture {
     pub(super) regs: Vec<Reg>,
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
     pub(super) items: Vec<Item>,
+    /// The lists that are known to be lists of values.
+    pub(super) plain: Vec<Plain>,
+    /// The loops over a list whose lists lie as they expect: it was asked, and nobody can have changed
+    /// it since.
+    pub(super) walks: Vec<Over>,
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
@@ -520,6 +631,11 @@ impl Picture {
         matches!(what, What::Any(tag, _) if self.numbers.contains(&tag))
     }
 
+    /// The same, or it's known which.
+    pub(super) fn is_any_number(&self, what: What) -> bool {
+        matches!(what.tag(), Some(value::INT | value::FLOAT)) || self.is_a_number(what)
+    }
+
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
@@ -535,6 +651,8 @@ impl Picture {
             regs: self.regs.clone(),
             maps: Vec::new(),
             lists: Vec::new(),
+            plain: Vec::new(),
+            walks: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
             keys: Vec::new(),
@@ -578,10 +696,39 @@ impl Picture {
         }
     }
 
+    /// The list at `block` is known to be one of values from here on, and that `for_good` if it has
+    /// memory for them.
+    pub(super) fn has_only_values(&mut self, block: Value, for_good: bool) {
+        let mut all = self.plain.iter_mut();
+        if let Some(known) = all.find(|known| known.block == block) {
+            known.for_good |= for_good;
+            return;
+        }
+        if self.plain.len() >= PLAIN {
+            self.plain.remove(0);
+        }
+        self.plain.push(Plain { block, for_good });
+    }
+
+    /// The list at `block` may have nothing in it, and no memory for that either.
+    pub(super) fn may_be_empty(&mut self, block: Value) {
+        for known in self.plain.iter_mut().filter(|known| known.block == block) {
+            known.for_good = false;
+        }
+    }
+
+    /// Whether that is known of the list at `block`, and whether it's so for good.
+    pub(super) fn is_plain(&self, block: Value) -> Option<bool> {
+        let mut all = self.plain.iter();
+        let known = all.find(|known| known.block == block)?;
+        Some(known.for_good)
+    }
+
     /// Some list has got longer or shorter, and any that is known may be that one.
     pub(super) fn forget_lists(&mut self) {
         self.lists.clear();
         self.items.clear();
+        self.plain.retain(|known| known.for_good);
     }
 
     /// Somebody ran who may have changed any list, map or variable: what is known
@@ -654,6 +801,8 @@ pub(super) struct Asked {
     pub(super) other: Variable,
     /// As [`Map::like`], of a map.
     pub(super) like: Option<(u32, u32)>,
+    /// How the loop expects the items of a list to lie.
+    pub(super) form: Form,
 }
 
 /// Which map a head knows a field of: the one in a register, or an item that it knows, by its
@@ -678,8 +827,42 @@ pub(super) struct Known {
     pub(super) or_none: bool,
     pub(super) holds: Holds,
     pub(super) value: Option<Variable>,
-    /// Where its items lie and how many there are, of a list that it holds.
-    pub(super) into: Option<(Variable, Variable)>,
+    /// Of a list that it holds.
+    pub(super) into: Option<Inside>,
+}
+
+/// What a head knows of a list that lies in an item or a field: where its items lie and how many
+/// there are, in the form that it's expected to have.
+#[derive(Clone, Copy)]
+pub(super) struct Inside {
+    pub(super) items: Variable,
+    pub(super) len: Variable,
+    pub(super) form: Form,
+    /// The list may have numbers, for all that anybody can say. Whoever comes to the head makes it
+    /// one of values first ([`Walk::as_values`]).
+    pub(super) is_open: bool,
+}
+
+impl Inside {
+    /// Variables for a list of this form.
+    pub(super) fn of(b: &mut Builder, (form, is_open): (Form, bool)) -> Inside {
+        Inside {
+            items: b.declare_var(ADDRESS),
+            len: b.declare_var(types::I64),
+            form,
+            is_open,
+        }
+    }
+
+    /// All of them, with their types.
+    pub(super) fn variables(&self) -> impl Iterator<Item = (Variable, Type)> {
+        [(self.items, ADDRESS), (self.len, types::I64)].into_iter()
+    }
+
+    /// What they get where the list is this one.
+    pub(super) fn gets(&self, list: &List) -> impl Iterator<Item = (Variable, Value)> {
+        [(self.items, list.items), (self.len, list.len)].into_iter()
+    }
 }
 
 /// An item that every turn of a loop reads, of the list in one register and by the index in
@@ -691,8 +874,10 @@ pub(super) struct Ahead {
     pub(super) likely: Kinds,
     pub(super) at: Variable,
     pub(super) kept: Kept,
-    /// Of an item that is a list: where its items lie, and how many there are.
-    pub(super) into: Option<(Variable, Variable)>,
+    /// How the list's items lie, this one among them.
+    pub(super) form: Form,
+    /// As [`Known::into`], of an item that is a list.
+    pub(super) into: Option<Inside>,
     /// As [`Map::like`], of an item that is a map.
     pub(super) like: Option<(u32, u32)>,
     /// Where the list has no such item the second version goes on: the item is read right behind
@@ -735,10 +920,24 @@ pub(super) struct Least {
 pub(super) struct Head {
     pub(super) block: Block,
     pub(super) regs: Vec<(Reg, Kept)>,
+    /// The registers that hold a list or every turn has an error ([`Walk::has_to_be_a_list`]), and
+    /// whether it counts if one of them doesn't.
+    pub(super) sure: Vec<(u32, bool)>,
+    /// The registers that hold an int or a float and nothing else ([`Walk::has_a_number`]), of which
+    /// nobody knows which it is.
+    pub(super) either: Vec<u32>,
     /// What all the ways know of the same values.
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
     pub(super) items: Vec<Item>,
+    /// As [`Picture::plain`].
+    pub(super) plain: Vec<Plain>,
+    /// The registers that hold a list all through a loop which takes it for one of values where
+    /// nobody can say how it lies. Whoever comes to the head makes it one ([`Walk::as_values`]).
+    pub(super) made_plain: Vec<u32>,
+    /// As [`Picture::walks`]. A way that doesn't know it of one asks, and so does every way into the
+    /// loop itself.
+    pub(super) walks: Vec<Over>,
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
     /// Keys that every way knows the place of, each by itself, with a variable for that.

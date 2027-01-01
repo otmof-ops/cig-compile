@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Quotients by a thousand or more that all come out whole, as sizes in blocks and times in seconds may.
+# The text takes them for floats, and runs that met nothing but whole ones take that back. Each list
+# has functions of its own here, so that they never see another one. In the end one gets a quotient
+# with something left.
+pull pushed(n) { stick xs = []; for i in 0..n { xs.push(i * 4096 / 1024) }; snuff xs }
+pull sum_pushed(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i] }; snuff s }
+pull scaled(xs) { for i in 0..xs.len() { xs[i] = xs[i] * 3 - 1 }; snuff xs }
+
+pull written(a) { snuff [a / 1000, a * 2 / 1000, a * 3 / 1000, a * 4 / 1000, a * 5 / 1000, a * 6 / 1000] }
+pull sum_written(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+
+pull mapped(n) { snuff range(0, n).map(pack(i) => i * 60000 / 60000) }
+pull dot_mapped(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i] * xs[-1] }; snuff s }
+
+pull seconds(xs) { stick out = []; for x in xs { out.push(x / 1000) }; snuff out }
+pull sum_seconds(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i] }; snuff s }
+
+for turn in 0..30 {
+  stick xs = pushed(20 + turn % 3)
+  stick ys = written(turn * 1000)
+  stick zs = mapped(15)
+  stick ts = seconds([1000, 5000, 60000 * turn, 3600000])
+  if turn % 10 == 0 { exhale [sum_pushed(xs), scaled(xs), sum_written(ys), dot_mapped(zs), sum_seconds(ts)] }
+  if turn % 10 == 0 { exhale [xs, ys, zs, ts, xs.sort(), ys + zs, ts.join(" ")] }
+}
+exhale [written(1500), sum_written(written(1500)), sum_seconds(seconds([1500, 2000, 1]))]

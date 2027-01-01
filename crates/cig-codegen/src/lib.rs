@@ -639,6 +639,7 @@ fn section_from(
         is_left: !declared,
     };
     let functions = body::functions(&parsed).after(profile);
+    let functions = functions.if_declared(declared);
     let of = body::Source::of(&parsed, &functions, profile);
     let mut bodied = body::bodies_but(of, rule, to, mode, frames)?;
     let bodies = std::mem::take(&mut bodied.report);

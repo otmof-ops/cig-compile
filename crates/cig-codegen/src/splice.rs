@@ -200,15 +200,27 @@ pub(crate) enum Part {
     /// that is written here ([`Spliced::asks_for`]).
     Holds { filters: bool },
     /// A `newlist` with room for what comes of the walk over the list in register `of`: for as
-    /// many as that has, but for no more of a `filter` than a list has in its own block.
-    Makes { of: u32, filters: bool },
+    /// many as that has, but for no more of a `filter` than a list has in its own block. Or what
+    /// comes of it `is_a_copy` of that one.
+    Makes {
+        of: u32,
+        filters: bool,
+        is_a_copy: bool,
+    },
     /// The `iternext`. The item is the argument of function `func`.
     Next { func: u32 },
     /// An `appendlist` to the list that is made. There is room, but of a `filter` not always:
-    /// the function returns by the bytecode then.
-    Gives { filters: bool },
+    /// the function returns by the bytecode then. It stands in the function that the builtin calls. So it
+    /// says where the builtin itself is called, by the function that is in and the pc there. That's none
+    /// for a copy.
+    Gives {
+        filters: bool,
+        call: Option<(u32, u32)>,
+    },
     /// The `mov` of the list that was made to where the call leaves it.
-    Made,
+    Made { filters: bool },
+    /// The `mov` of a copy of the list to where the walk has it. The copy lies as the list does.
+    Copied,
     /// The `jmp` to what comes behind the call. Nobody reads the registers from `behind` on any
     /// more, and here a body can leave again: what they have goes.
     Ends { behind: u32 },
@@ -1386,6 +1398,8 @@ struct Walked {
     next: Place,
     /// It is `filter`, and else `map`.
     filters: bool,
+    /// Where it's called ([`Part::Gives`]).
+    call: (u32, u32),
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -1431,8 +1445,9 @@ pub(crate) struct Spliced {
     seldom: BTreeSet<u32>,
     /// Where the short way of a call goes on behind that call ([`Short`]).
     backs: BTreeSet<u32>,
-    /// The parts of builtins' walks, by their pcs.
-    parts: BTreeMap<u32, Part>,
+    /// The parts of builtins' walks, by their pcs, with the pc that the builtin's call has in the
+    /// function it's in.
+    parts: BTreeMap<u32, (Part, u32)>,
     /// The registers that the runtime reads if it goes on at a pc, beside those that are read
     /// from there on.
     wants: BTreeMap<u32, Vec<u32>>,
@@ -1603,7 +1618,13 @@ impl Spliced {
 
     /// What the instruction at `pc` does of a builtin's walk.
     pub(crate) fn part(&self, pc: u32) -> Option<Part> {
-        self.parts.get(&pc).copied()
+        self.parts.get(&pc).map(|(part, _)| *part)
+    }
+
+    /// Where the call is whose walk the instruction at `pc` is a part of, in the function that call
+    /// is in. (Whoever goes on there may have something to do in front of it: [`At::pc`].)
+    pub(crate) fn walks_for(&self, pc: u32) -> Option<u32> {
+        self.parts.get(&pc).map(|(_, call)| *call)
     }
 
     /// The registers that the runtime reads if it goes on at `pc`, though nothing here does:
@@ -1944,7 +1965,9 @@ struct Splicer<'a, 'm> {
     /// The parts of walks, by their items; the items nobody else can go on at; the registers
     /// that a `ret` reads which is no instruction any more; and the first instruction of a
     /// function that has its argument from another register, with the two.
-    parts: BTreeMap<usize, Part>,
+    parts: BTreeMap<usize, (Part, u32)>,
+    /// Where the call is whose walk is being written.
+    walks_for: u32,
     sealed: BTreeSet<usize>,
     returns: BTreeMap<usize, u32>,
     begins: BTreeMap<usize, Lent>,
@@ -2012,6 +2035,7 @@ pub(crate) fn splice(
         nested: 0,
         caught: BTreeMap::new(),
         parts: BTreeMap::new(),
+        walks_for: 0,
         sealed: BTreeSet::new(),
         returns: BTreeMap::new(),
         begins: BTreeMap::new(),
@@ -2584,7 +2608,7 @@ impl Splicer<'_, '_> {
     /// One more item at `at`, which is `part` of a walk.
     fn adds(&mut self, at: At, op: Op, (a, b): (u32, u32), to: Option<Place>, part: Option<Part>) {
         if let Some(part) = part {
-            self.parts.insert(self.items.len(), part);
+            self.parts.insert(self.items.len(), (part, self.walks_for));
         }
         self.items.push(Item {
             at,
@@ -2675,6 +2699,7 @@ impl Splicer<'_, '_> {
             (BETWEEN, self.between)
         });
         let (list, item) = (behind + WALK_MADE, behind + WALK_ITEM);
+        self.walks_for = d.pc;
         self.adds(
             at,
             Op::TEST,
@@ -2700,6 +2725,7 @@ impl Splicer<'_, '_> {
         let makes = Part::Makes {
             of: walked,
             filters,
+            is_a_copy: false,
         };
         self.adds(at, Op::NEWLIST, (list, 0), None, Some(makes));
         self.adds(at, Op::LOADINT, (behind + WALK_NEXT, 0), None, None);
@@ -2762,13 +2788,16 @@ impl Splicer<'_, '_> {
                 holds,
                 next,
                 filters,
+                call: (caller, d.pc),
             }),
         };
         self.taken = taken;
         self.write_in(d, &there, around)?;
+        self.walks_for = d.pc;
         self.starts.insert(end, self.items.len());
         self.sealed.insert(self.items.len());
-        self.adds(at, Op::MOV, (call, list), None, Some(Part::Made));
+        let made = Part::Made { filters };
+        self.adds(at, Op::MOV, (call, list), None, Some(made));
         let done = At {
             within,
             pc: after,
@@ -2817,6 +2846,7 @@ impl Splicer<'_, '_> {
         let makes = Part::Makes {
             of: call,
             filters: false,
+            is_a_copy: true,
         };
         self.adds(at, Op::NEWLIST, (copy, 0), None, Some(makes));
         self.adds(at, Op::MOV, (of(WALK_LIST), call), None, None);
@@ -2829,11 +2859,14 @@ impl Splicer<'_, '_> {
             Some(end),
             Some(Part::Next { func }),
         );
-        let gives = Part::Gives { filters: false };
+        let gives = Part::Gives {
+            filters: false,
+            call: None,
+        };
         self.adds(at, Op::APPENDLIST, (copy, of(WALK_ITEM)), None, Some(gives));
         self.adds(at, Op::JMP, (0, 0), Some(again), None);
         self.starts.insert(end, self.items.len());
-        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Made));
+        self.adds(at, Op::MOV, (of(WALK_LIST), copy), None, Some(Part::Copied));
     }
 
     /// The `ret` `d` of call `within`, which a builtin makes in its `walk`: what it gives goes
@@ -2861,7 +2894,10 @@ impl Splicer<'_, '_> {
             Op::APPENDLIST,
             (made, value),
             None,
-            Some(Part::Gives { filters }),
+            Some(Part::Gives {
+                filters,
+                call: Some(walk.call),
+            }),
         );
         self.returns
             .extend((from..self.items.len()).map(|i| (i, r)));

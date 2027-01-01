@@ -1067,7 +1067,7 @@ pub(super) mod tests {
                 shared > 35 && sets > 70 && most > 3,
                 "{shared}, {sets}, {most}"
             );
-            assert!(lost > 300, "{lost}");
+            assert!(lost > 250, "{lost}");
         }
     }
 

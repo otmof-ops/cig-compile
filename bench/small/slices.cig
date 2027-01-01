@@ -1,0 +1,5 @@
+# Four numbers out of a hundred, added up.
+stick xs = range(0, 100)
+roll s = 0
+for turn in 0..5000000 { for x in xs.slice(turn % 90, turn % 90 + 4) { s += x } }
+exhale s

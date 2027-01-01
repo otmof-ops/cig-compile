@@ -1,0 +1,73 @@
+# Lists of a few items: pairs, a stack that runs empty, what a walk over two items gives. An item is read that the program names, or the
+# last one goes, or somebody asks how many there are. Some are made in machine code, some by the bytecode outside of all loops and
+# functions, and some come out of a text. All of them go to the same functions.
+pull two(n) { snuff [n, n + 1] }
+pull apart(p) { snuff p[0] * 10 + p[1] }
+pull first(xs) { if xs.len() > 0 { snuff xs[0] }; snuff null }
+pull changes(p, v) {
+  p[1] = v
+  snuff p
+}
+stick ints = [3, 4]
+stick floats = [0.5, 1.5]
+stick bools = [true, false]
+stick any = [1, 0.5]
+
+roll s = 0
+for turn in 0..40 {
+  stick p = two(turn)
+  s += apart(p)
+  s += apart(two(turn * 0.5))
+  stick all = [ints, floats, any][turn % 3]
+  s += apart(all)
+}
+exhale s, apart(ints), apart(floats), apart(any), first(bools), first([]), first(["a"])
+for v in [5, 0.25, true, "t", null, [1]] { exhale changes(two(1), v), changes(ints.slice(0), v), changes(floats.slice(0), v) }
+
+# A stack runs empty and is filled again, with something else now and then.
+pull steps(n, v) {
+  stick todo = [n]
+  roll count = 0
+  while todo.len() > 0 {
+    stick n = todo.pop()
+    count += 1
+    if n == v { todo.push("v") } else if n != "v" and n > 1 {
+      todo.push(n - 1)
+      todo.push(n - 2)
+    }
+  }
+  snuff count
+}
+for turn in 0..12 { exhale steps(turn, 3), steps(turn, -1) }
+
+# What a walk makes, of which one item is read or only the length.
+pull of_a_walk(xs, n) {
+  stick doubled = xs.map(pack(x) => x * 2)
+  stick found = xs.filter(pack(x) => x > n)
+  snuff [doubled[1], doubled[-1], found.len()]
+}
+for turn in 0..30 { stick all = of_a_walk(ints, turn % 5); if turn > 24 { exhale all } }
+exhale of_a_walk([0.5, 1.5, 2.5], 1), of_a_walk([1, 0.5], 0)
+
+# Out of a text, where nobody can say what comes, and two of them in a list.
+stick data = json.parse("[[1, 2], [0.5, 1.5], [true, false], [1, 0.5], [\"a\", \"b\"]]")
+for p in data { exhale first(p), [p[0], p[1]], p.len() }
+
+# Numbers of two kinds from the beginning, and two of which nobody knows the kinds.
+pull mixed(x, n) {
+  stick p = [0.5, n]
+  stick q = [x, n]
+  snuff [p[1], q[0], q[1], p.len() + q.len()]
+}
+for turn in 0..30 { stick all = mixed(data[turn % 4][1], turn); if turn > 25 { exhale all } }
+
+# The same where a loop goes over two items.
+pull total(xs) {
+  roll s = 0
+  for x in xs { s += x }
+  snuff s
+}
+pull pair(a, b) { snuff [a, b] }
+roll t = 0
+for turn in 0..40 { t += total(pair(turn, 1)) + total(pair(turn * 0.5, 2.5)) + pair(turn, 0.5)[0] }
+exhale t, total(ints), total(floats), total(any)

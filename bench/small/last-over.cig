@@ -1,0 +1,8 @@
+# The last of a list of floats that lies over a limit.
+pull last(xs, over) { roll m = xs[0]; for x in xs { if x > over { m = x } }; snuff m }
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..40000 { s += last(xs, xs[turn % 1000]) }
+exhale s

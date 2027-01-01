@@ -1,0 +1,7 @@
+# Three numbers out of a text.
+roll s = 0
+for turn in 0..1500000 {
+  stick parts = "12 7 30".split(" ").map(int)
+  s += parts[0] + parts[2]
+}
+exhale s

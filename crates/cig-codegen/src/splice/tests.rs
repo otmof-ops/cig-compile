@@ -594,7 +594,7 @@ fn between_two_calls_of_a_walk_nobody_comes_in() {
         // Nobody goes on where the walk begins, or where it goes to its next item. Where the
         // function returns the bytecode can: it has its `ret` there.
         match one.part(d.pc) {
-            Some(Part::Makes { .. } | Part::Next { .. } | Part::Made) => {
+            Some(Part::Makes { .. } | Part::Next { .. } | Part::Made { .. } | Part::Copied) => {
                 assert!(one.is_sealed(d.pc), "pc {}", d.pc);
             }
             Some(

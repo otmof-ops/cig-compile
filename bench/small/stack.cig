@@ -1,0 +1,14 @@
+# What is left to do lies on a stack, which runs empty. A half may be a whole number or none.
+roll s = 0
+for turn in 0..3000000 {
+  stick todo = [turn % 8]
+  while todo.len() > 0 {
+    stick n = todo.pop()
+    s += 1
+    if n > 1 {
+      todo.push(n / 2)
+      todo.push(n - 2)
+    }
+  }
+}
+exhale s

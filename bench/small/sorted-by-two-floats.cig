@@ -1,0 +1,14 @@
+# The same by two numbers with a fraction.
+roll seed = 42
+pull random(limit) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % limit
+}
+stick records = []
+for i in 0..2000 { records.push({x: random(80) + 0.5, y: random(12) + 0.25, id: i}) }
+roll sum = 0
+for again in 0..1000 {
+  stick ordered = records.sort_by(pack(r) => [r.x, r.y])
+  sum += ordered[again].id
+}
+exhale sum

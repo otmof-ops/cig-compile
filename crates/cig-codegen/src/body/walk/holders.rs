@@ -26,6 +26,11 @@ impl Walk<'_> {
     pub(super) fn set(&mut self, b: &mut Builder, next: u32, r: u32, what: What, likely: Kinds) {
         self.has_another(r);
         let often = self.is_made(r);
+        // Nobody has to hold a number.
+        let by = match self.picture.is_a_number(what) {
+            true => By::Always,
+            false => By::Nobody,
+        };
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
         let waits = reg.has_something();
@@ -37,7 +42,7 @@ impl Walk<'_> {
             stored: false,
             owns,
             likely,
-            by: By::Nobody,
+            by,
             from: None,
             older,
             waits,
@@ -193,11 +198,13 @@ impl Walk<'_> {
     }
 
     /// The registers that are lent what they have, and are read from `next` on. One that is
-    /// counted and about to be written has its holder already.
+    /// counted and about to be written has its holder already. And nobody has to mind what is lent
+    /// for good: a number, say, or one of the program's texts.
     pub(super) fn all_lent(&self, next: u32) -> Vec<u32> {
         let is = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
-            reg.is_lent() && !reg.counted && self.is_live(next, *r)
+            let is_for_good = reg.by == By::Always;
+            reg.is_lent() && !is_for_good && !reg.counted && self.is_live(next, *r)
         };
         (0..self.g.flow.reg_count).filter(is).collect()
     }
@@ -370,8 +377,9 @@ impl Walk<'_> {
         if what != What::Null {
             b.ins().store(bits, frame, Self::slot(r) + PAYLOAD);
         }
+        let owns = what.may_own() && !self.picture.is_a_number(what);
         let reg = &mut self.picture.regs[r as usize];
-        (reg.stored, reg.owns, reg.counted) = (true, what.may_own(), false);
+        (reg.stored, reg.owns, reg.counted) = (true, owns, false);
     }
 
     /// The register's place in the frame gets its value, if it has not got it, in

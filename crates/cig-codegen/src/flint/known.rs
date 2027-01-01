@@ -49,7 +49,8 @@ pub(super) struct Known {
     /// For each of those the last block that all of its ways pass.
     pub parted: Vec<Block>,
     /// For each block that is entered from one, the values made before it
-    /// that are used in it, or in what is entered from it.
+    /// that are used in it, or in what is entered from it: also those that
+    /// have a home.
     pub needs: Made<Value>,
     /// How often each value is used by what is done.
     pub uses: Vec<u32>,
@@ -361,10 +362,10 @@ impl Known {
                 }
                 open.pop();
                 done[block.index()] = true;
-                let is_needed = |v: Value| {
-                    let near = self.same[v.index()].is_none() && !far[v.index()];
-                    near && made[v.index()] != block
-                };
+                // One that lies at home as well is taken along like the others: it's in a register
+                // where it was made, and where it was read, as long as nothing else wants that.
+                let is_needed =
+                    |v: Value| self.same[v.index()].is_none() && made[v.index()] != block;
                 needs.make(block.index(), |own| {
                     for at in f.steps_of(block).filter(|at| !self.idle[*at]) {
                         f.step(at).0.each_use(|v| {

@@ -392,6 +392,19 @@ which character a text is, by several in a row. An answer is kept in a variable 
 then and asked again, and a part of a condition may raise or change what the next one asks
 about. Machine code goes on where an answer leads (decision 0055).
 
+An **ordered random mode** (`DIFF_ORDERED_RANDOM=<seed>:<count>`) makes programs that compare
+the same two things again: ints, floats, the same number of either kind, and now and then a
+text, a null or something that is in no order. Between two comparisons one side may become
+another value or one of another kind, or get another name. Small functions give -1, 0 or 1,
+and that is compared behind the call. Two ints and two floats have ways of their own through
+all that in machine code (decision 0060).
+
+A **flat random mode** (`DIFF_FLAT_RANDOM=<seed>:<count>`) makes programs whose lists have
+items of one kind, until something else comes: whole numbers, floats, bools, or quotients,
+which are ints now and then. In half of them nobody can tell which kind that is. Such a list
+has its items without a kind for each, and machine code reads and writes them there
+(decision 0057).
+
 A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers

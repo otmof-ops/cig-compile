@@ -1,0 +1,5 @@
+# Two whole numbers and one with a fraction.
+pull third(xs) { snuff xs[2] }
+roll s = 0
+for turn in 0..10000000 { s += third([1, turn, 2.5]) }
+exhale s

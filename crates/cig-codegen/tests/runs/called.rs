@@ -66,6 +66,16 @@ impl Bodies {
         Bodies::made(load(m, Rule::Loops, mode), arities)
     }
 
+    /// The same of a program of whose runs there is a record.
+    pub(super) fn as_it_ships_from(
+        m: &Module,
+        mode: Mode,
+        arities: &[u32],
+        record: &Profile,
+    ) -> Bodies {
+        Bodies::made(load_from(m, Rule::Loops, mode, Some(record)), arities)
+    }
+
     fn made((code, rows): (cig_native::Code, Vec<cig_native::Body>), arities: &[u32]) -> Bodies {
         let functions = Functions::of(arities.iter().copied());
         for (body, row) in rows.iter().enumerate() {

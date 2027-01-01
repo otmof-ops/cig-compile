@@ -1,0 +1,16 @@
+# A running mean of floats that begins anew where it gets too large.
+pull runs(xs, limit) {
+  roll mean = xs[0]
+  roll resets = 0
+  for x in xs {
+    mean = mean + (x - mean) / 8
+    if mean > limit { mean = xs[0]; resets += 1 }
+  }
+  snuff mean + resets
+}
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..15000 { s += runs(xs, 700.5) }
+exhale s

@@ -1,0 +1,8 @@
+# The same where the first one to beat is an int.
+pull most(xs) { roll m = 0; for x in xs { if x > m { m = x } }; snuff m }
+stick parts = []
+for i in 0..1000 { parts.push("${(i * 7919) % 1000}.${i % 10}") }
+stick xs = json.parse("[" + parts.join(",") + "]")
+roll s = 0
+for turn in 0..60000 { s += most(xs) }
+exhale s

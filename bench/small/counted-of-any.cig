@@ -1,0 +1,10 @@
+# How many of a few items are neither zero nor empty. The function gets lists of every kind.
+pull counted(xs) {
+  roll n = 0
+  for x in xs { if x { n += 1 } }
+  snuff n
+}
+roll s = 0
+for turn in 0..8000000 { s += counted([turn, 2, 3]) }
+s += counted(["a", ""]) + counted([0.5]) + counted([true, false])
+exhale s

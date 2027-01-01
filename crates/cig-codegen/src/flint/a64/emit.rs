@@ -1393,6 +1393,8 @@ impl Making<'_> {
                         )));
                     }
                 }
+                // Its own home has it all along.
+                At::Home if self.homes[v.index()] != 0 => continue,
                 At::Home if everywhere => {}
                 _ => {
                     let from = self.place(v)?;

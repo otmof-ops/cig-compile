@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# What a JSON text has, or what a function is given that several others call: nobody can tell of such
+# a list whether its items are numbers. Each function here gets lists of every kind, out of a text and
+# made by the program, and some are read by others who could have told.
+pull total(xs) { roll s = 0; roll i = 0; while i < xs.len() { s += xs[i]; i += 1 }; snuff s }
+pull walked(xs) { roll s = 0; for x in xs { s += x }; snuff s }
+pull most(xs) { roll m = 0; for x in xs { if x > m { m = x } }; snuff m }
+pull above(xs) { stick out = []; for x in xs { if x > 1 { out.push(x) } }; snuff out }
+pull twice(xs) { snuff xs.map(pack(x) => x * 2) }
+pull large(xs) { snuff xs.filter(pack(x) => x > 1) }
+pull sorted(xs) {
+  roll moved = true
+  while moved {
+    moved = false
+    for i in 0..xs.len() - 1 { if xs[i] > xs[i + 1] { stick t = xs[i]; xs[i] = xs[i + 1]; xs[i + 1] = t; moved = true } }
+  }
+  snuff xs
+}
+pull reversed(xs) { roll a = 0; roll z = xs.len() - 1; while a < z { stick t = xs[a]; xs[a] = xs[z]; xs[z] = t; a += 1; z -= 1 }; snuff xs }
+pull adds(xs) { for i in 0..xs.len() { xs[i] += 1 }; snuff xs }
+pull ends(xs) { snuff [xs[0], xs[-1], xs.len(), xs[1] == xs[-2]] }
+pull found(xs, want) {
+  roll lo = 0; roll hi = xs.len() - 1
+  while lo <= hi { stick mid = int((lo + hi) / 2); if xs[mid] < want { lo = mid + 1 } else { hi = mid - 1 } }
+  snuff lo
+}
+pull pops(xs) { roll all = []; for i in 0..3 { stick x = xs.pop(); all.push(x); xs.push(i); xs.push(x) }; snuff [all, xs] }
+pull lengths(xs) { roll s = 0; for x in xs { s += x.len() }; snuff s }
+pull values(xs) { roll s = 0; for i in 0..xs.len() { s += xs[i].value }; snuff s }
+pull yes(xs) { roll c = 0; for i in 0..xs.len() { if xs[i] { c += 1 } }; snuff c }
+pull every_second(xs) { for i in 0..xs.len() { if i % 2 == 0 { xs[i] = true } else { xs[i] = false } }; snuff xs }
+pull inserted(xs) {
+  stick out = []
+  for x in xs { roll i = out.len(); out.push(x); while i > 0 and out[i - 1] > x { out[i] = out[i - 1]; i -= 1 }; out[i] = x }
+  snuff out
+}
+pull rows(m) { roll s = 0; for r in 0..m.len() { for c in 0..m[r].len() { s += m[r][c] } }; snuff s }
+pull each_row(m) { roll s = 0; for r in m { for x in r { s += x } }; snuff s }
+pull product(a, k) {
+  roll all = []
+  for r in 0..a.len() { roll row = []; for c in 0..a.len() { roll t = 0; for i in 0..a.len() { t += a[r][i] * k[i][c] }; row.push(t) }; all.push(row) }
+  snuff all
+}
+
+# The list is walked while somebody who can't tell what it has reads it, and it's known by two names.
+pull within(xs) { roll s = 0; for x in xs { s += x; s += total(xs) - walked(xs) }; snuff s }
+pull two_names(xs, ys) { roll s = 0; for i in 0..xs.len() { s += ys[i]; ys[i] = xs[i]; s += xs[i] - ys[i] }; snuff [s, total(ys), xs[0]] }
+
+# These could tell: of the lists here some go to the functions above as well.
+stick weights = [0.5, 1.5, 2.25]
+stick counts = [3, 1, 2]
+stick shared = [4, 9, 1, 7]
+pull own(w, c) { roll s = 0; for i in 0..w.len() { s += w[i] * c[i] }; w[0] += 0.25; c.push(c[0]); c.pop(); snuff s }
+
+stick texts = ["[3,1,2,5]", "[0.5,2.5,1.5]", "[true,false,true]", "[\"b\",\"a\",\"cc\"]", "[1,2.5,3]", "[1,\"a\",null]", "[]", "[[1,2],[3.5,4]]", "[{\"value\":1.5},{\"value\":2}]", "[7]", "\"text\"", "null"]
+pull made() { snuff [[3, 1, 2], [0.5, 2.5], [true, false], ["b", "a"], [1, 2.5], [], [1, 2, 3].map(pack(x) => x / 2), [0].repeat(5), range(4), weights.copy(), counts + [9], shared] }
+pull lists() { snuff texts.map(pack(t) => json.parse(t)) + made() }
+
+pull says(name, f) {
+  roll all = []
+  for xs in lists() {
+    try { all.push(json.stringify(f(xs))) } ashtray e { all.push(e.message) }
+  }
+  exhale name, all.join(" | ")
+}
+
+for round in 0..2 {
+  says("total", total)
+  says("walked", walked)
+  says("most", most)
+  says("above", above)
+  says("twice", twice)
+  says("large", large)
+  says("sorted", sorted)
+  says("reversed", reversed)
+  says("adds", adds)
+  says("ends", ends)
+  says("found", pack(xs) => found(xs, 2))
+  says("pops", pops)
+  says("lengths", lengths)
+  says("values", values)
+  says("yes", yes)
+  says("every second", every_second)
+  says("inserted", inserted)
+  says("within", within)
+  says("two names", pack(xs) => two_names(xs, xs))
+  says("two lists", pack(xs) => two_names(xs, json.parse("[2,2,2,2,2,2,2,2]")))
+  says("rows", pack(xs) => rows([xs, xs]))
+  says("each row", pack(xs) => each_row([xs, [1, 2]]))
+  exhale product(json.parse("[[1,2],[3,4]]"), json.parse("[[0.5,1],[2,0.25]]")), product([[1.5, 2.5], [0.5, 1]], json.parse("[[1,0],[0,1]]"))
+  for i in 0..40 { own(weights, counts) }
+  exhale own(weights, counts), weights, counts, shared
+}

@@ -57,7 +57,7 @@ fn ways(name: &str, n: usize) -> Vec<(&'static str, Module, u32)> {
 }
 
 fn ints_of(items: &[i64]) -> Value {
-    Value::list(items.iter().copied().map(Value::Int).collect())
+    list_of(ints(items))
 }
 
 /// How a run of such a function went: where the body left, R3, and the host.

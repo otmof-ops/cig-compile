@@ -1,0 +1,5 @@
+# Whether a number is one of four.
+stick xs = [5, 3, 9, 1]
+roll s = 0
+for turn in 0..9000000 { if xs.contains(turn % 10) { s += 1 } }
+exhale s

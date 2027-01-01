@@ -453,6 +453,7 @@ impl Making<'_> {
                     22..=27 => this.wanted(),
                     28..=31 => this.counted(),
                     32..=36 => this.tossed(),
+                    37..=39 => this.sent(),
                     _ => this.step(),
                 }
             }
@@ -603,13 +604,14 @@ impl Making<'_> {
                 }
                 (at, on)
             }
-            // An item's, by its index.
+            // An item's, by its index: a value of two words, or a number.
             false if self.random.percent(40) => {
+                let size = self.random.of(&[16, 16, 8]);
                 let n = self.value(I64);
-                let mask = self.ins().iconst(I64, i64::from(long / 16 - 1));
+                let mask = self.ins().iconst(I64, i64::from(long / size - 1));
                 let index = self.ins().band(n, mask);
-                let away = self.ins().imul_imm_s(index, 16);
-                let on = self.random.below((16 / bytes) as usize) as i32 * bytes;
+                let away = self.ins().imul_imm_s(index, i64::from(size));
+                let on = self.random.below((size / bytes) as usize) as i32 * bytes;
                 (self.ins().iadd(at, away), part.start + on)
             }
             false => {
@@ -1171,6 +1173,41 @@ impl Making<'_> {
         self.b.switch_to_block(behind);
     }
 
+    /// Floats go from one place to another, as two items do that change places. Now and then somebody
+    /// reckons with one of them as well, wants its bits, or has it in a variable
+    /// ([`Function::sends_words`]).
+    fn sent(&mut self) {
+        let (one, other) = (self.place(arena::FLOATS, 8), self.place(arena::FLOATS, 8));
+        let (x, y) = (
+            self.ins().load(F64, one.0, one.1),
+            self.ins().load(F64, other.0, other.1),
+        );
+        for _ in 0..self.random.below(2) {
+            self.step();
+        }
+        match self.random.below(8) {
+            0 => {
+                let sum = self.ins().fadd(x, y);
+                self.keep(sum);
+            }
+            1 => self.keep(x),
+            2..=3 => {
+                let bits = self.ins().bitcast(I64, x);
+                let more = self.value(I64);
+                let bits = self.ins().iadd(bits, more);
+                self.keep(bits);
+            }
+            _ => {}
+        }
+        if self.random.percent(80) {
+            self.ins().store(y, one.0, one.1);
+        }
+        if self.random.percent(30) {
+            self.aside(0);
+        }
+        self.ins().store(x, other.0, other.1);
+    }
+
     /// Two words of memory are compared by their order, or a byte is asked for being zero, and
     /// either way writes a few variables: what `if a[i] < b[i] { … }` is in a loop. Mostly it's
     /// just that, and sometimes nearly so (`flint::chosen`).
@@ -1327,13 +1364,14 @@ impl Making<'_> {
             F64 => arena::FLOATS,
             _ => arena::INTS,
         };
-        let mask = i64::from((part.end - part.start) / 16 - 1);
+        let size = self.random.of(&[16, 8]);
+        let mask = i64::from((part.end - part.start) / size - 1);
         let mask = self.ins().iconst(I64, mask);
         let item = self.ins().band(n, mask);
-        let far = self.ins().imul_imm_s(item, 16);
+        let far = self.ins().imul_imm_s(item, i64::from(size));
         let at = self.b.use_var(self.arena);
         let at = self.ins().iadd(at, far);
-        let on = part.start + self.random.of(&[0, 8]);
+        let on = part.start + self.random.below((size / 8) as usize) as i32 * 8;
         self.ins().load(ty, at, on)
     }
 

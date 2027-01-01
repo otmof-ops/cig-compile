@@ -1,0 +1,14 @@
+# A function gives an empty list, and whoever asked for it puts one number in.
+pull new_one(all) {
+  stick one = []
+  all.push(one)
+  snuff one
+}
+roll s = 0
+for turn in 0..3000000 {
+  stick all = []
+  stick one = new_one(all)
+  one.push(turn % 9)
+  s += all[0][0]
+}
+exhale s

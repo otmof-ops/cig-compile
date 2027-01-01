@@ -1,0 +1,9 @@
+# The sum of three numbers.
+pull total(xs) {
+  roll s = 0
+  for x in xs { s += x }
+  snuff s
+}
+roll s = 0
+for turn in 0..8000000 { s += total([turn, 2, 3]) }
+exhale s

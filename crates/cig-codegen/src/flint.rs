@@ -231,6 +231,25 @@ pub(crate) fn with_registers_borrowed_at_once<T>(f: impl FnOnce() -> T) -> (T, (
     (out, emit::tests::RAN_OUT.get())
 }
 
+/// How many steps that run in `f`'s loops take a float for its bits again, as the passes on `arch`
+/// leave them.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn floats_for_bits(f: &Function, arch: Arch) -> usize {
+    use crate::ir::{Block, Op, Step, Type};
+    let folded = begun(f, arch);
+    let f = &folded.f;
+    let known = known::Known::of(f, &folded.constants).expect("a function");
+    let machine = match arch {
+        Arch::X86_64 => &emit::MACHINE,
+        Arch::Aarch64 => &a64::emit::MACHINE,
+    };
+    let regions = loops::Regions::of(f, &known, machine);
+    let runs = |block: &Block| regions.of[block.index()] != 0 && !f.is_cold(*block);
+    let steps = f.filled().filter(runs).flat_map(|block| f.steps_of(block));
+    let goes_back = |at: &usize| matches!(f.step(*at).0, Step::Op(Op::Bits(Type::I64, _)));
+    steps.filter(|at| !known.idle[*at] && goes_back(at)).count()
+}
+
 /// In how many registers of `f`'s loops, on `arch`, several variables are:
 /// those whose lives never meet.
 #[cfg(all(test, target_os = "linux"))]

@@ -1,0 +1,5 @@
+# Four numbers, each of them doubled, and a loop that adds them up.
+stick xs = [5, 3, 9, 1]
+roll s = 0
+for turn in 0..4000000 { for x in xs.map(pack(x) => x * 2) { s += x } }
+exhale s
