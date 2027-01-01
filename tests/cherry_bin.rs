@@ -345,10 +345,22 @@ fn versions_are_this_builds_constants() {
         ("try", "1".to_string()),
         ("threads", "1".to_string()),
     ];
-    let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
+    let exe = env!("CARGO_BIN_EXE_cig-cherry");
+    let image = ("image", hash_of(exe));
     let want = want.into_iter().chain(made_by).chain([image]);
     let want: String = want.map(|(n, v)| format!("{n} {v}\n")).collect();
     assert_eq!(said, want);
+    // Whoever says which file they started, by its mark, is told that it's this one. Another
+    // file's mark is a launcher's, and the answer is the same as with none.
+    let mark = |file: &str| {
+        let mark = cigscript::burn::nativecache::Mark::of(std::path::Path::new(file));
+        mark.expect("a file").written()
+    };
+    let told = cherry(&["--versions", "--file", &mark(exe)], b"");
+    let started = want.replace(&format!("image {}\n", hash_of(exe)), "image started\n");
+    assert_eq!(String::from_utf8_lossy(answer(&told)), started);
+    let told = cherry(&["--versions", "--file", &mark(file!())], b"");
+    assert_eq!(String::from_utf8_lossy(answer(&told)), want);
     // Every machine it names is one `bodies` takes, and this machine is
     // among them where a section has a code for it.
     let arch = said.lines().find_map(|l| l.strip_prefix("arch ")).unwrap();
