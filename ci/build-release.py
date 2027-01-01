@@ -11,7 +11,8 @@ In between it
 1. builds the two with counters, and a runtime for the programs they make, in target/counting;
 2. trains them: they compile every script of the repository, for both processors, by the plan's rule and with a body
    for every function;
-3. builds them again from those counts;
+3. builds them again from those counts, and links them with the functions that a compile comes to side by side
+   (ci/compile_first.py);
 4. holds the result to a compiler that has none of it: the same scripts give the same machine code.
 
 TARGET has to be one that this machine can run. It needs the toolchain's `llvm-tools` component, and adds it with rustup
@@ -42,6 +43,10 @@ WAYS = [("x86-64", []), ("aarch64", []), ("x86-64", ["--rule", "every"]), ("aarc
 
 # Targets that rustc links at a fixed address, though their code may lie anywhere: ci/static-pie.sh links these.
 FIXED = ["aarch64-unknown-linux-musl"]
+
+# Targets whose linker is told what a compile comes to: ci/compile_first.py runs the program to see it, which takes one
+# that this machine can run, and a linker that reads a script.
+IN_ORDER = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
@@ -74,8 +79,16 @@ def profdata():
     fail(f"no llvm-profdata in {folder}")
 
 
-def build(target, folder, flags, bins):
-    """The programs `bins` for `target`, with rustc's `flags` beside the ones of .cargo/config.toml, by name."""
+def source_of_cig():
+    """The folder of cig's source that this repository pins, where cargo has it."""
+    args = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    packages = json.loads(subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True).stdout)["packages"]
+    return pathlib.Path(next(p["manifest_path"] for p in packages if p["name"] == "cigscript")).parent
+
+
+def build(target, folder, flags, bins, runtime=None):
+    """The programs `bins` for `target`, with rustc's `flags` beside the ones of .cargo/config.toml, by name. With a
+    `runtime` they lie as a compile comes to them, where the target can have that."""
     env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
     # The C in them neither counts nor is built from the counts. Where the C compiler is a clang, its build hands it
     # rustc's profile flags, and Apple's counts in an older layout: two layouts in one program end in a crash.
@@ -86,6 +99,10 @@ def build(target, folder, flags, bins):
         name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
         env[name] = str(ROOT / "ci" / "static-pie.sh")
+    if runtime and target in IN_ORDER:
+        name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
+        env |= {"COMPILE_FIRST_CC": env.get(name, "cc"), "COMPILE_FIRST_RUNTIME": str(runtime), "CIG_SOURCE": str(source_of_cig())}
+        env[name] = str(ROOT / "ci" / "compile_first.py")
     start = time.time()
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--target", target, "--target-dir", str(folder)]
@@ -202,8 +219,23 @@ def main():
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     counting = build(target, folder / "counting", [generate], [*BINS, "cig-runtime"])
     train(counting, counts)
-    made = build(target, folder, [f"-Cprofile-use={counts.whole.as_posix()}"], BINS)
+    made = build(target, folder, [f"-Cprofile-use={counts.whole.as_posix()}", "-Cllvm-args=-enable-split-machine-functions"], BINS, counting["cig-runtime"])
     check(made["cig-cherry"], counting["cig-cherry"])
+    if target in IN_ORDER:
+        in_order(made, counting["cig-runtime"])
+
+
+def in_order(made, runtime):
+    """What a compile comes to lies together, or there is no release."""
+    os.environ |= {"COMPILE_FIRST_RUNTIME": str(runtime), "CIG_SOURCE": str(source_of_cig())}
+    sys.path.insert(0, str(ROOT / "ci"))
+    import compile_first
+
+    for name, path in made.items():
+        pieces, functions, size = compile_first.together(name, path)
+        say(f"a compile by {name} comes to {functions} functions, {size / 1e6:.1f} MB, in {pieces} pieces of 64 KB")
+        if pieces > compile_first.PIECES:
+            fail(f"that is more than {compile_first.PIECES}: the linker did not take the order of ci/compile_first.py")
 
 
 if __name__ == "__main__":
