@@ -346,9 +346,16 @@ impl Walk<'_> {
                 self.filled = true;
             }
             Op::GETFIELD => self.getfield(b, d)?,
-            Op::SETFIELD => self.setfield(b, d)?,
+            Op::SETFIELD => {
+                let by = By::Field(self.name(d.b_u));
+                self.picture.goes_from(Some(by));
+                self.setfield(b, d)?;
+            }
             Op::GETINDEX => self.getindex(b, d)?,
-            Op::SETINDEX => self.setindex(b, d)?,
+            Op::SETINDEX => {
+                self.picture.goes_from(None);
+                self.setindex(b, d)?;
+            }
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
             Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,

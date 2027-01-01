@@ -5,7 +5,7 @@
 program	steps	closed	bytes	largest functions
 awfy/bounce	13364207	0	46080	benchmark:10528 vector_has_some:5152 dict_id_entry_match:4352 inner_benchmark_loop:3296 harness_run:3200 dict_entry_match:3136 pack/25:2400 ball_new:2016
 awfy/cd	2680840	0	869440	motion_find_intersection:142496 simulator_simulate:81568 recurse:73056 red_black_tree_remove_fixup:62688 pack/116:50400 red_black_tree_put:48448 is_in_voxel:48064 red_black_tree_tree_insert:26240
-awfy/havlak	74398953	0	1549664	finder_find_loops:286688 app_main:109120 finder_do_dfs:87776 pack/75:69600 lsg_create_new_loop:62880 app_construct_cfg:57760 dictionary_at_put:50720 basic_block_edge_new:49920
+awfy/havlak	74398953	0	1549856	finder_find_loops:286688 app_main:109280 finder_do_dfs:87776 pack/75:69600 lsg_create_new_loop:62880 app_construct_cfg:57760 dictionary_at_put:50720 basic_block_edge_new:49920
 awfy/json	1578272	0	663680	verify_result:96256 parser_read_object:88384 parser_read_value:46016 json_object_add:41280 parser_read_array:38464 parser_read_string_internal:35776 parser_read_false:33152 parser_read_number:29600
 awfy/list	9341265	0	67520	tak:35968 benchmark:16576 inner_benchmark_loop:3296 harness_run:3200 make_list:2496 element_sum:1792 element_length:1536 is_shorter_than:1280
 awfy/mandelbrot	605431	0	11072	mandelbrot:4448 harness_run:3200 mandelbrot_inner_benchmark_loop:1760 verify_result:1664
@@ -173,6 +173,7 @@ walk/what-the-last-turn-gave	1614	0	39328	again:7456 caught:5824 inside:4704 obj
 walk/what-the-runtime-compares	173830	2	58560	the-top-level:27456 all_pairs:9888 tries:5824 in_order:4608 sorted:4096 holds_itself:2784 finds:1920 same:1344
 walk/what-waits-in-a-place	72000	0	17504	the-top-level:12992 asks_the_runtime:4512
 walk/what-was-lent-before-a-loop	6504	1	74976	the-top-level:38176 by_a_catch:7840 by_a_catch_and_a_call:7424 in_two_loops:6112 from_an_object:5376 from_two_places:4768 while_it_lasts:3200 from_a_place:2080
+walk/what-was-read-out-of-two	1450	0	16640	all:8192 reads_on:4800 made:1984 pack/4:864 pack/2:800
 walk/where-the-fields-lie	145168	0	109696	the-top-level:21344 grown_to:18816 changed_along:18368 while_it_moves:10272 lists:9472 along:6400 shrunk:3808 from_data:3520
 walk/who-has-it-by-now	3550	0	79008	the-top-level:13792 a_letters_copy:9888 a_letter:9056 read_in_each_turn:8352 given_and_caught:7904 copied_behind_a_loop:6464 written_over_behind_a_loop:6464 given_behind_a_loop:6144
 walk/who-reads-what-comes-next	267066	0	44128	a_list:12544 the-top-level:10336 reads_all:8288 a_number:6144 skips:2976 a_value:1888 goes_on:1536 is_digit:416

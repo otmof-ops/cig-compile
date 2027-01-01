@@ -61,7 +61,8 @@ project follows semantic versioning.
   but itself, the tree went, and `p` with it, and the program read freed memory. A script written
   for it shows that on a heap that fences what is freed, with such a look at every function. None
   did at the pace at which cig looks by itself. Now a body holds what may hang on nothing else while
-  the runtime makes a function.
+  the runtime makes a function. And `p` hangs on what it was read out of on the way the program
+  has come: a list that only another branch puts it into, and reads it from, doesn't hold it here.
 - **What a `finally` has written is known behind it, wherever it goes on.** One that is more than 256
   expressions, or has a function in it, is one block for all who come into it. The generator knew
   that a `try` leads into it, and not that its catch does. Where the interpreter ran a catch and a

@@ -68,7 +68,8 @@ impl Pace {
     pub(super) fn of(script: &str) -> Pace {
         // An object of `looped` lies in a variable that its own functions share.
         let is_looked_at = script.starts_with("looped-random/")
-            || script.ends_with("walk/what-hangs-on-what-holds-itself.cig");
+            || script.ends_with("walk/what-hangs-on-what-holds-itself.cig")
+            || script.ends_with("walk/what-was-read-out-of-two.cig");
         if is_looked_at {
             return Pace::Always;
         }

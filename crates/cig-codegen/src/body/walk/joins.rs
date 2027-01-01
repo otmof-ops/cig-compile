@@ -2131,6 +2131,7 @@ impl Walk<'_> {
         self.picture.ahead = 0;
         self.picture.is_over = false;
         self.picture.innermost = head.innermost;
+        self.picture.read_out.clear();
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
         self.picture.items = head.items.clone();

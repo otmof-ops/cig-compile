@@ -85,8 +85,8 @@ use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
     tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, Reg, Sum, Up, Way,
-    What, Whose,
+    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, ReadOut, Reg, Sum,
+    Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -544,6 +544,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
+            read_out: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
             unheld: Vec::new(),

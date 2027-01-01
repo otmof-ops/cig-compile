@@ -316,6 +316,17 @@ impl Reg {
     };
 }
 
+/// A list or a map that was read out of another on the way here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct ReadOut {
+    pub(super) what: Value,
+    /// What it was read out of, and by which field or as an item.
+    pub(super) of: Value,
+    pub(super) by: By,
+    /// Nothing has gone from such a place since, so it's there still.
+    pub(super) lies: bool,
+}
+
 /// A map that was looked into.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Map {
@@ -441,6 +452,8 @@ pub(super) struct Picture {
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
+    /// What was read out of which list or map since ways came together, each once: the last time.
+    pub(super) read_out: Vec<ReadOut>,
     /// The tags of values that are ints or floats, whichever: something was reckoned with
     /// them that nothing else can do, and the way goes on. They own no memory.
     pub(super) numbers: Vec<Value>,
@@ -526,6 +539,7 @@ impl Picture {
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
+            read_out: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
             unheld: self.unheld.clone(),
@@ -540,6 +554,25 @@ impl Picture {
         }
     }
 
+    /// `out` was read a moment ago.
+    pub(super) fn is_read_out(&mut self, out: ReadOut) {
+        /// In a long function the oldest one is forgotten.
+        const MANY: usize = 16;
+        self.read_out.retain(|older| older.what != out.what);
+        if self.read_out.len() >= MANY {
+            self.read_out.remove(0);
+        }
+        self.read_out.push(out);
+    }
+
+    /// Something may have gone from a place like `by`, or from any. What was read there may lie
+    /// there no more.
+    pub(super) fn goes_from(&mut self, by: Option<By>) {
+        for out in &mut self.read_out {
+            out.lies &= by.is_some_and(|by| by != out.by);
+        }
+    }
+
     /// Some list has got longer or shorter, and any that is known may be that one.
     pub(super) fn forget_lists(&mut self) {
         self.lists.clear();
@@ -549,6 +582,7 @@ impl Picture {
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
+        self.goes_from(None);
         self.maps.clear();
         self.forget_lists();
         self.fields.clear();

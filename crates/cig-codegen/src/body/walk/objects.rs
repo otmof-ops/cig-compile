@@ -1919,6 +1919,7 @@ impl Walk<'_> {
         // Whoever was lent the item holds it from here on, for the register's place may let
         // go of it first.
         self.hold_what_is_lent(b, (pc, next), By::Item, Some(block));
+        self.picture.goes_from(Some(By::Item));
         let list = self.ask_list(b, block);
         let (tag, bits) = (b.declare_var(types::I8), b.declare_var(types::I64));
         let [none, has, on] = [(); 3].map(|()| b.create_block());
