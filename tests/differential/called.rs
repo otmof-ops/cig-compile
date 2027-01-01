@@ -161,6 +161,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-turn-ends-behind-a-catch"
     "walk/a-value-that-moves"
     "walk/a-value-too-large-is-an-error"
+    "walk/a-walk-in-a-function-that-was-handed"
     "walk/an-item-from-the-end"
     "walk/an-item-read-ahead"
     "walk/asked-on-one-way"

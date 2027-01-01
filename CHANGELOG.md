@@ -25,6 +25,13 @@ project follows semantic versioning.
   now, and why, as it does where a function is longer than a body may be. In the test suite one that
   is given up is an error, on x86-64 and on ARM, as it has been where the generator itself refuses
   one. And the three that are too long are named in a list.
+- **A walk in a function that was handed to another gives each frame its own function.** In
+  `fold(xs, [], pack(a, x) => a + [x].map(pack(y) => some(y)))` the walk goes in place, and the
+  function around it does too. Where `some` had to stop in the middle, for a text where a number was or
+  for an error, each call around it got a frame. The one around the walk calls nobody itself, so
+  nobody had kept its function, and the frame had another one: a wrong result, or `call depth
+  exceeded 4000`. It was so on `main` since decision 0044, and in no release. Of 153 small programs of
+  this shape 77 went wrong, and none does now.
 - **What a register had goes when it gets something else, also where that's seldom.** In
   `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
   came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
