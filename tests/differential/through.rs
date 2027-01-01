@@ -23,6 +23,11 @@
 //! too many. The map that has one under a name (`o.go(x)`) gets another there
 //! while the loop runs, or is replaced by a map whose keys lie elsewhere.
 //!
+//! One in five of a family's functions gives back what a walk of `map` or `filter`
+//! makes, whose function calls another one by its name. It wasn't so until
+//! 2027: functions were handed on, and lists were walked, and never the one
+//! inside of the other. That hid a frame with somebody else's function in it.
+//!
 //! A loop makes new ones as well, by a function that is written in place when
 //! what the new one captures are its registers. The programs call what was made
 //! at once, later, or in another loop, when those registers are another call's.
@@ -148,9 +153,38 @@ fn body(g: &mut Gen, mut names: Names, gives: Kind, kept: bool) -> String {
         });
     }
     if !g.rng.chance(10) {
-        lines.push(format!("snuff {}", g.value(gives, &names, 2)));
+        lines.push(format!("snuff {}", given_back(g, &names, gives)));
     }
     lines.join("\n")
+}
+
+/// What a function of a family gives back: a value like any other, or what a walk makes.
+fn given_back(g: &mut Gen, names: &Names, gives: Kind) -> String {
+    match matches!(gives, Kind::Number | Kind::Any) && g.rng.chance(20) {
+        true => walked(g, names, gives),
+        false => g.value(gives, names, 2),
+    }
+}
+
+/// A walk of `map` or `filter` over a list in reach, whose function calls one of the program's small
+/// functions by its name. It goes in place, in a function that is in place at a call through a
+/// value. Where the small one stops in the middle, for another kind or an error, each call around
+/// it gets a frame, and each frame its own function.
+fn walked(g: &mut Gen, names: &Names, gives: Kind) -> String {
+    let over = match g.rng.below(3) {
+        0 => format!("[{}, {}]", g.whole(names), g.whole(names)),
+        _ => g.value(Kind::List, names, 1),
+    };
+    let mut inside = names.clone();
+    inside.push(("q".to_string(), Kind::Number));
+    let at = g.rng.below(g.functions.len() as u64) as usize;
+    let call = g.call_of(at, &inside, 0);
+    match (g.rng.below(4), gives) {
+        (0, Kind::Number) => format!("{over}.filter(pack(q) => {call} != q).len()"),
+        (_, Kind::Number) => format!("{over}.map(pack(q) => {call})[0]"),
+        (0, _) => format!("{over}.filter(pack(q) => {call} != q)"),
+        _ => format!("{over}.map(pack(q) => {call})"),
+    }
 }
 
 /// The family `k`: a list of functions that take the same, as `fam{k}`.
@@ -173,7 +207,7 @@ fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kin
                 values.push(format!("h{k}x{at}"));
             }
             1 => {
-                let gives = g.value(gives, &names, 2);
+                let gives = given_back(g, &names, gives);
                 values.push(format!("pack({listed}) => {gives}"));
             }
             // One maker's: on variables of its own, or two of them on the same.
@@ -183,7 +217,7 @@ fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kin
                 let (one, two) = (n == 2, n == 5);
                 let first = match one {
                     true => {
-                        let gives = g.value(gives, &reach, 2);
+                        let gives = given_back(g, &reach, gives);
                         format!("pack({listed}) => {gives}")
                     }
                     false => {

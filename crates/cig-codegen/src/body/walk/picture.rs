@@ -145,6 +145,11 @@ pub(super) struct Reg {
     /// reads it. If this isn't so the place may own something all the same: a run may have
     /// come in from the bytecode, which left it there.
     pub(super) waits: bool,
+    /// It was written over on the way here, and what it had is still in its place, as far as
+    /// anybody can say. Where that way comes to one on which it wasn't, it goes: nobody knows when
+    /// the place will be used again. (Of a loop's head: every turn writes it, and what one has put
+    /// there waits for the next.)
+    pub(super) is_late: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
@@ -239,6 +244,7 @@ impl Reg {
                     false => Kinds::ANY,
                 },
                 waits: self.has_older(),
+                is_late: false,
                 ..Reg::LEFT
             },
             false => Reg::DEAD,
@@ -271,6 +277,7 @@ impl Reg {
             from: None,
             older: None,
             waits: false,
+            is_late: false,
             counted: false,
             is_new: false,
         }
@@ -286,6 +293,7 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
@@ -302,9 +310,21 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
+}
+
+/// A list or a map that was read out of another on the way here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct ReadOut {
+    pub(super) what: Value,
+    /// What it was read out of, and by which field or as an item.
+    pub(super) of: Value,
+    pub(super) by: By,
+    /// Nothing has gone from such a place since, so it's there still.
+    pub(super) lies: bool,
 }
 
 /// A map that was looked into.
@@ -432,6 +452,8 @@ pub(super) struct Picture {
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
+    /// What was read out of which list or map since ways came together, each once: the last time.
+    pub(super) read_out: Vec<ReadOut>,
     /// The tags of values that are ints or floats, whichever: something was reckoned with
     /// them that nothing else can do, and the way goes on. They own no memory.
     pub(super) numbers: Vec<Value>,
@@ -460,9 +482,10 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
-    /// Another body called the function, on every way here. So nobody has to ask who
-    /// entered it where it returns.
-    pub(super) called: bool,
+    /// The context says that the body's record is the innermost ([`Walk::is_innermost`]),
+    /// whichever way one came here. A head knows that, and so does the runtime's way in. What
+    /// one way has said in a block of its own is no reason: another way may lead past that.
+    pub(super) innermost: bool,
 }
 
 impl Picture {
@@ -500,8 +523,13 @@ impl Picture {
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
+        // Several ways may leave by one.
+        let innermost = false;
         if audits {
-            return self.clone();
+            return Picture {
+                innermost,
+                ..self.clone()
+            };
         }
         Picture {
             regs: self.regs.clone(),
@@ -511,6 +539,7 @@ impl Picture {
             fields: Vec::new(),
             keys: Vec::new(),
             ups: Vec::new(),
+            read_out: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
             unheld: self.unheld.clone(),
@@ -521,7 +550,26 @@ impl Picture {
             most: None,
             ahead: self.ahead,
             is_over: self.is_over,
-            called: self.called,
+            innermost,
+        }
+    }
+
+    /// `out` was read a moment ago.
+    pub(super) fn is_read_out(&mut self, out: ReadOut) {
+        /// In a long function the oldest one is forgotten.
+        const MANY: usize = 16;
+        self.read_out.retain(|older| older.what != out.what);
+        if self.read_out.len() >= MANY {
+            self.read_out.remove(0);
+        }
+        self.read_out.push(out);
+    }
+
+    /// Something may have gone from a place like `by`, or from any. What was read there may lie
+    /// there no more.
+    pub(super) fn goes_from(&mut self, by: Option<By>) {
+        for out in &mut self.read_out {
+            out.lies &= by.is_some_and(|by| by != out.by);
         }
     }
 
@@ -534,6 +582,7 @@ impl Picture {
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
+        self.goes_from(None);
         self.maps.clear();
         self.forget_lists();
         self.fields.clear();
@@ -718,8 +767,8 @@ pub(super) struct Head {
     /// As [`Picture::truths`] and [`Picture::bytes`], if all of them say so.
     pub(super) truths: Vec<(Value, bool)>,
     pub(super) bytes: Vec<(What, Value)>,
-    /// As [`Picture::called`].
-    pub(super) called: bool,
+    /// Whoever comes here has seen to it that the context says so ([`Picture::innermost`]).
+    pub(super) innermost: bool,
 }
 
 /// A place where the body leaves.

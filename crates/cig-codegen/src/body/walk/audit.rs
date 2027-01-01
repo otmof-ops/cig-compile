@@ -4,6 +4,15 @@
 //! In a build that audits itself: what the picture says is held to what is there.
 
 use super::*;
+use crate::ir::{COMMON, COMMON_STEPS};
+
+/// Where a body says in the context, in a build that audits, which record and which registers a
+/// function has that it calls: in the word that nobody has a use for, and zero where nobody has said
+/// anything ([`Walk::word_for`]).
+const SAID: i32 = cig_native::layout::CONTEXT_FREE as i32;
+
+/// The part of that word that says which record it is about.
+const WHOSE: i64 = 0xFFFF;
 
 impl Walk<'_> {
     /// In a build that audits: the body stops with a defect where `wrong`.
@@ -17,8 +26,117 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        called::comes_back(b, bits);
+        // (One way back for all of them: a function that audits itself has thousands.)
+        self.ends_with(b, Vec::new(), bits);
         b.switch_to_block(on);
+    }
+
+    /// In a build that audits, in front of the call of a body: what bodies have `common` lies in
+    /// the machine's own frame too from here on, whatever becomes of the registers for it. And
+    /// the context says of the call which registers it has and which record, so many bytes and so
+    /// many records further on. (A back end without registers for it leaves nothing to ask.)
+    pub(super) fn lends_in_common(
+        &mut self,
+        b: &mut Builder,
+        common: [Variable; COMMON],
+        (registers, records): (i64, i64),
+    ) -> Option<Slot> {
+        (self.g.audits && self.g.keeps_the_common).then(|| {
+            let slot = b.create_slot(8 * COMMON as u32);
+            for (at, var) in (0..).step_by(8).zip(common) {
+                let v = b.use_var(var);
+                b.ins().stack_store(v, slot, at);
+            }
+            let own = [self.ctx, self.frame, self.record];
+            let [ctx, r0, record] = own.map(|var| b.use_var(var));
+            let theirs = b.ins().iadd_imm_s(r0, registers);
+            let record = b.ins().iadd_imm_s(record, records * FRAME);
+            let said = Self::word_for(b, theirs, record);
+            b.ins().store(said, ctx, SAID);
+            slot
+        })
+    }
+
+    /// The word for a call with the registers at `r0` and this `record` ([`SAID`]): which place of
+    /// sixteen bytes, and below that which record, each as far as two bytes can say it.
+    fn word_for(b: &mut Builder, r0: Value, record: Value) -> Value {
+        let [place, which] = [(r0, value::SIZE as i64), (record, FRAME)]
+            .map(|(at, size)| b.ins().ushr_imm_u(at, size.trailing_zeros().into()));
+        let place = b.ins().imul_imm_s(place, WHOSE + 1);
+        let last = b.ins().iconst(types::I64, WHOSE);
+        let which = b.ins().band(which, last);
+        let word = b.ins().bor(place, which);
+        b.ins().ireduce(types::I32, word)
+    }
+
+    /// Nobody has said anything of a call any more.
+    fn says_nothing(&mut self, b: &mut Builder) {
+        let ctx = b.use_var(self.ctx);
+        let nothing = b.ins().iconst(types::I32, 0);
+        b.ins().store(nothing, ctx, SAID);
+    }
+
+    /// Behind that call, which `gave` this: three of the four are what they were, and there are no
+    /// more steps left than before.
+    pub(super) fn has_all_in_common(
+        &mut self,
+        b: &mut Builder,
+        slot: Option<Slot>,
+        gave: &[Value],
+    ) {
+        let Some(slot) = slot else {
+            return;
+        };
+        self.says_nothing(b);
+        let theirs = &gave[gave.len() - COMMON..];
+        let mut wrong = b.ins().iconst(types::I8, 0);
+        for (n, v) in theirs.iter().enumerate() {
+            let was = b.ins().stack_load(slot, 8 * n as i32);
+            let is = match n {
+                COMMON_STEPS => b.ins().icmp(IntCC::SignedGreaterThan, *v, was),
+                _ => b.ins().icmp(IntCC::NotEqual, *v, was),
+            };
+            wrong = b.ins().bor(wrong, is);
+        }
+        self.is_so(b, wrong);
+    }
+
+    /// In a build that audits, behind a helper: the body's record is the innermost, as it was in
+    /// front of it, whatever ran meanwhile.
+    pub(super) fn is_innermost_still(&mut self, b: &mut Builder) {
+        if self.g.audits {
+            let (ctx, own) = (b.use_var(self.ctx), b.use_var(self.record));
+            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+            let wrong = b.ins().icmp(IntCC::NotEqual, top, own);
+            self.is_so(b, wrong);
+        }
+    }
+
+    /// In a build that audits, where a function is called: whoever called it has written the steps
+    /// into the record, and if a body said something of this call, it has those registers
+    /// ([`Walk::lends_in_common`]). The runtime says nothing of a call. Nor does a body that isn't
+    /// held to its picture, as one that is too long for that: what was said of its own call is
+    /// still there when it calls another function.
+    pub(super) fn is_given_in_common(&mut self, b: &mut Builder) {
+        if !self.g.audits {
+            return;
+        }
+        let common = [self.ctx, self.frame, self.steps, self.record];
+        let [ctx, r0, left, record] = common.map(|var| b.use_var(var));
+        let entered = b.ins().load(types::I64, record, FRAME_ENTERED);
+        let wrong = b.ins().icmp(IntCC::NotEqual, entered, left);
+        let said = b.ins().load(types::I32, ctx, SAID);
+        let has_said = b.ins().icmp_imm_s(IntCC::NotEqual, said, 0);
+        let is = Self::word_for(b, r0, record);
+        let last = b.ins().iconst(types::I32, WHOSE);
+        let [whose, own] = [said, is].map(|word| b.ins().band(word, last));
+        let of_this = b.ins().icmp(IntCC::Equal, whose, own);
+        let of_this = b.ins().band(has_said, of_this);
+        let elsewhere = b.ins().icmp(IntCC::NotEqual, said, is);
+        let elsewhere = b.ins().band(of_this, elsewhere);
+        let wrong = b.ins().bor(wrong, elsewhere);
+        self.says_nothing(b);
+        self.is_so(b, wrong);
     }
 
     /// The runtime promises that nobody borrows a list or a map while machine code runs

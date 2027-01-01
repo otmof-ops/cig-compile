@@ -29,6 +29,8 @@ impl Walk<'_> {
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
         let waits = reg.has_something();
+        // What it had may lie there though not every way has brought it so.
+        let is_late = waits || reg.owns && reg.is_lent();
         *reg = Reg {
             what,
             null_of: None,
@@ -39,6 +41,7 @@ impl Walk<'_> {
             from: None,
             older,
             waits,
+            is_late,
             counted: false,
             is_new: false,
         };
@@ -80,6 +83,8 @@ impl Walk<'_> {
     pub(super) fn came_out_of(&mut self, r: u32, of: Option<Value>, by: By) {
         if let (Some(at), Some(of)) = (self.block_in(r), of) {
             self.out_of.insert(at.index(), (of, by));
+            let (what, lies) = (at, true);
+            self.picture.is_read_out(ReadOut { what, of, by, lies });
         }
     }
 
@@ -245,7 +250,8 @@ impl Walk<'_> {
     ///
     /// Of one that nobody reads again the picture says what its place had. Behind a way aside that
     /// may be something else: a call in place that the runtime ran an instruction of has its arguments
-    /// there.
+    /// there. And what a value was read out of counts if that was on the way here, and if it must lie
+    /// there still.
     fn hangs_on_a_place(&self, next: u32, r: u32) -> bool {
         let has = |q: usize, reg: &Reg, at: Value| {
             let its = reg.stored && self.is_live(next, q as u32) || reg.by == By::Always;
@@ -259,7 +265,10 @@ impl Walk<'_> {
             if regs.any(|(q, reg)| has(q, reg, block)) || ups.any(|up| up.at() == at) {
                 return true;
             }
-            at = self.out_of.get(&block.index()).map(|(of, _)| *of);
+            let mut out = self.picture.read_out.iter();
+            at = out
+                .find(|out| out.lies && out.what == block)
+                .map(|out| out.of);
         }
         false
     }
@@ -409,6 +418,7 @@ impl Walk<'_> {
             from: None,
             older: was.lies(),
             waits: was.has_something(),
+            is_late: false,
             counted: true,
             is_new: false,
         };

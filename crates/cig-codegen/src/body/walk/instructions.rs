@@ -346,9 +346,16 @@ impl Walk<'_> {
                 self.filled = true;
             }
             Op::GETFIELD => self.getfield(b, d)?,
-            Op::SETFIELD => self.setfield(b, d)?,
+            Op::SETFIELD => {
+                let by = By::Field(self.name(d.b_u));
+                self.picture.goes_from(Some(by));
+                self.setfield(b, d)?;
+            }
             Op::GETINDEX => self.getindex(b, d)?,
-            Op::SETINDEX => self.setindex(b, d)?,
+            Op::SETINDEX => {
+                self.picture.goes_from(None);
+                self.setindex(b, d)?;
+            }
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
             Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,
@@ -617,15 +624,15 @@ impl Walk<'_> {
         })
     }
 
+    /// The function returns: whoever called it gets the result, and the call is over. Where no
+    /// body can call it, its frame is more than its registers, and the VM returns from it.
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let pc = d.pc;
+        if self.g.door.is_none() {
+            self.leave(b, d.pc);
+            return Ok(());
+        }
         self.look_if_unseen(b, d.a)?;
         let what = self.what(d.a)?;
-        if !self.picture.called {
-            let by_the_vm = IntCC::SignedGreaterThanOrEqual;
-            let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
-            self.hand_over_if(b, by_the_vm, pc);
-        }
         self.count_the_unheld(b);
         // The result is counted for the caller, or moves out of the place that has it here. Nobody
         // reads any register behind this.
@@ -637,12 +644,10 @@ impl Walk<'_> {
             None => self.count(b, what),
         }
         self.leaves_nothing(b);
-        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
-        let left = b.use_var(self.steps);
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
         let (tag, bits) = self.parts(b, what);
         let tag = what.tag().map_or(Tag::Is(tag), Tag::Known);
-        Door::is_over(b, ctx, frame, (tag, bits));
+        let common = [self.ctx, self.steps].map(|var| b.use_var(var));
+        Door::is_over(b, common.into(), (tag, bits));
         self.filled = true;
         Ok(())
     }
