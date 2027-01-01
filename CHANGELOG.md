@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`[0].repeat(n)` makes one list, whatever `n` is** (otmof-ops/cig-script#388). Machine code asks for
+  the literal's list with room for all that it's to have, and did so where the number stood right
+  behind it. A count that is worked out came after the list, which had room for one, and was made a
+  second time for the others. cig works such a count out first now, where the one item is a
+  constant, and machine code takes the count from wherever it is. A loop that makes rows of a
+  computed length takes 0.77 of its cycles, and Storage of Are We Fast Yet 0.94.
 - **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
   decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
   a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was
