@@ -469,9 +469,10 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
-    /// Another body called the function, on every way here. So nobody has to ask who
-    /// entered it where it returns.
-    pub(super) called: bool,
+    /// The context says that the body's record is the innermost ([`Walk::is_innermost`]),
+    /// whichever way one came here. A head knows that, and so does the runtime's way in. What
+    /// one way has said in a block of its own is no reason: another way may lead past that.
+    pub(super) innermost: bool,
 }
 
 impl Picture {
@@ -509,8 +510,13 @@ impl Picture {
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
+        // Several ways may leave by one.
+        let innermost = false;
         if audits {
-            return self.clone();
+            return Picture {
+                innermost,
+                ..self.clone()
+            };
         }
         Picture {
             regs: self.regs.clone(),
@@ -530,7 +536,7 @@ impl Picture {
             most: None,
             ahead: self.ahead,
             is_over: self.is_over,
-            called: self.called,
+            innermost,
         }
     }
 
@@ -727,8 +733,8 @@ pub(super) struct Head {
     /// As [`Picture::truths`] and [`Picture::bytes`], if all of them say so.
     pub(super) truths: Vec<(Value, bool)>,
     pub(super) bytes: Vec<(What, Value)>,
-    /// As [`Picture::called`].
-    pub(super) called: bool,
+    /// Whoever comes here has seen to it that the context says so ([`Picture::innermost`]).
+    pub(super) innermost: bool,
 }
 
 /// A place where the body leaves.

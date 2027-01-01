@@ -385,8 +385,10 @@ impl Walk<'_> {
             unwritten: Vec::new(),
             truths: Vec::new(),
             bytes: Vec::new(),
-            // The VM may come in further down in a loop.
-            called: !turns && ways.iter().all(|way| way.picture.called),
+            innermost: match turns {
+                true => self.stays_innermost(pc, ways),
+                false => ways.iter().all(|way| way.picture.innermost),
+            },
         };
         if turns {
             self.keep_known(b, pc, &own, &writes, &mut head);
@@ -1649,6 +1651,27 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Whether the context says all through the loop at `pc` that the body's record is the
+    /// innermost, once those who come in have seen to it. In a loop that calls functions it's
+    /// said where somebody asks. In one that has the runtime make something in each turn, once
+    /// in front of the loop does for all of them.
+    fn stays_innermost(&self, pc: u32, ways: &[Way]) -> bool {
+        let code = self.g.code.get(pc as usize..self.loop_end(pc) as usize);
+        let mut asks = false;
+        for d in code.unwrap_or_default().iter().flatten() {
+            match d.op {
+                Op::CALL | Op::CALLF => return false,
+                Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
+                    return false;
+                }
+                Op::INTERP | Op::INTERP_L | Op::CLOSURE => asks = true,
+                Op::LISTOF | Op::MAPOF | Op::NEWLIST | Op::NEWMAP => asks = true,
+                _ => {}
+            }
+        }
+        asks || ways.iter().all(|way| way.picture.innermost)
+    }
+
     /// The end of a way to `head` at `pc`: the registers are made what its picture
     /// says, and the block is left for it. If it `turns` the way comes back to a loop.
     pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head, turns: bool) -> Made<()> {
@@ -1747,7 +1770,7 @@ impl Walk<'_> {
         };
         let all = owners(self);
         if self.leaves_behind(b, pc, head, &all, turns) {
-            Self::ends(b, self.g.at(self.here).pc);
+            self.ends(b, self.g.at(self.here).pc);
             return Ok(());
         }
         // All that is written home is there by now. What is read from here on has its holder where
@@ -1773,13 +1796,13 @@ impl Walk<'_> {
             if turns && self.g.is_sealed(pc) && would_leave(self) {
                 self.seen.left.extend(all.into_iter().map(|r| (pc, r)));
                 self.broken = Some(LEFT_BEHIND.to_string());
-                Self::ends(b, self.g.at(self.here).pc);
+                self.ends(b, self.g.at(self.here).pc);
                 return Ok(());
             }
             // Whoever got a holder by that has one that `head` knows nothing of.
             let more = owners(self);
             if self.leaves_behind(b, pc, head, &more, turns) {
-                Self::ends(b, self.g.at(self.here).pc);
+                self.ends(b, self.g.at(self.here).pc);
                 return Ok(());
             }
             if let Some(r) = more.first() {
@@ -1977,6 +2000,9 @@ impl Walk<'_> {
                 self.is_empty_now(b, *r);
             }
         }
+        if head.innermost {
+            self.is_innermost(b);
+        }
         b.ins().jump(head.block, &[]);
         Ok(())
     }
@@ -2104,7 +2130,7 @@ impl Walk<'_> {
         }
         self.picture.ahead = 0;
         self.picture.is_over = false;
-        self.picture.called = head.called;
+        self.picture.innermost = head.innermost;
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
         self.picture.items = head.items.clone();

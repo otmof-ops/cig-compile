@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Functions call each other for less** (otmof-ops/cig-script#388; decision 0056). What every
+  function needs, where its registers are, how many steps are left and the record of its call, has
+  the same registers of the processor in all machine code now, on x86-64 and on ARM, and nobody
+  saves them. A call hands them on by leaving them where they are. A return and a way out write
+  nothing for the runtime that it can find out by itself. Of Are We Fast Yet, List takes 0.87 of
+  its cycles, Permute 0.88 and Towers 0.84, and machine code is 0.95 as long. This needs a
+  runtime of `cig-native`'s interface 21.
+- **Loops jump less** (otmof-ops/cig-script#388; decision 0056, section 6). Machine code lay in the
+  order it was made in, and a loop whose question stands at its end jumped over what lay between in
+  each turn. A block lies behind the one that goes on in it now. A turn takes just the steps that it
+  needs, also where a `snuff` in the middle of it would take more.
+- **A loop that counts some of what it goes over waits for less** (otmof-ops/cig-script#388; decision
+  0050, section 4). In `for b in xs { if b { n += 1 } }` the answer chose between two sums, and the
+  next turn waited for the choice. Now the answer is the number that is added.
 - **What a register had goes when it gets something else, also where that's seldom.** In
   `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
   came, many turns later: a loop's head knew that some turn writes the variable, and left what it had

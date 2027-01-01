@@ -146,6 +146,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-list-as-long-as-it-is-to-be"
     "walk/a-method-of-both"
     "walk/a-method-of-its-own"
+    "walk/a-method-that-calls-itself"
     "walk/a-new-key-aside"
     "walk/a-number-in-a-field"
     "walk/a-place-that-moves"

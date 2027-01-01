@@ -254,7 +254,7 @@ const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
 const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
 const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
-use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
+use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::layout::{WAY_BITS, WAY_SIZE, WAY_SPREAD};
 const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
 const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
@@ -2603,15 +2603,9 @@ fn compile_one(
         let entry = b.create_block();
         let params = b.take_params(entry);
         b.switch_to_block(entry);
-        let ctx = b.declare_var(ADDRESS);
-        b.def_var(ctx, params[0]);
-        let frame = b.declare_var(ADDRESS);
-        let steps = b.declare_var(types::I64);
-        // Defined on every path before any use: each landing reads them.
-        let null = b.ins().iconst(ADDRESS, 0);
-        b.def_var(frame, null);
-        let zero = b.ins().iconst(types::I64, 0);
-        b.def_var(steps, zero);
+        // Where the runtime enters the body each landing reads the last three.
+        let [ctx, frame, steps, record] = called::in_common(&mut b, &params);
+        let (null, zero) = (b.ins().iconst(ADDRESS, 0), b.ins().iconst(types::I64, 0));
         // Nothing is in view when the body is entered.
         let not_seen = |b: &mut Builder| {
             let slot = b.create_slot(InView::SIZE);
@@ -2801,7 +2795,7 @@ fn compile_one(
             func,
             written: guess::written(f, flow, &code),
             table,
-            at: called::entered_as(&mut b, params[1]),
+            record,
             entered: door.is_some(),
             carry_sig,
             f,
@@ -2863,18 +2857,17 @@ fn compile_one(
             landings.push(b.create_block());
         }
         let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
-        let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, e.at, 0);
-        b.ins().brif(is_called, by_a_body, by_the_vm);
+        b.ins().brif(params[called::RECORD], by_a_body, by_the_vm);
         b.switch_to_block(by_the_vm);
-        b.ins().br_table(e.at, defect, &landings);
+        let at = called::entered_at(&mut b, frame);
+        b.ins().br_table(at, defect, &landings);
         // Where the function goes on that a body calls: at its first instruction, as
         // when the VM enters it there.
         b.switch_to_block(by_a_body);
         let begins = match door.filter(|_| plan.resumes.first() == Some(&0)) {
             None => {
                 b.set_cold_block(by_a_body);
-                let bits = b.ins().iconst(types::I64, REFUSED as i64);
-                called::comes_back(&mut b, bits);
+                called::refuses(&mut b, [e.ctx, e.steps]);
                 None
             }
             Some(door) => {
@@ -2887,14 +2880,14 @@ fn compile_one(
         b.switch_to_block(defect);
         b.set_cold_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        called::comes_back(&mut b, bits);
+        called::comes_back(&mut b, [e.ctx, e.steps], bits);
 
         // A landing reads what a body finds when it is entered: the frame,
         // the steps left, and the registers held at that pc.
         for (pc, blk) in plan.resumes.iter().zip(&landings) {
             b.switch_to_block(*blk);
             e.filled = false;
-            e.reload_context(&mut b);
+            e.finds_the_context(&mut b);
             if let Some(begins) = begins.filter(|_| *pc == 0) {
                 b.ins().jump(begins, &[]);
                 b.switch_to_block(begins);
@@ -3551,9 +3544,8 @@ struct Emit<'a> {
     written: BTreeMap<u32, guess::Written>,
     /// The table of the program's functions, read when the body is entered.
     table: called::Table,
-    /// What the body was entered with: a resume index, or less than zero where another
-    /// body called its function ([`called::entered_as`]).
-    at: Value,
+    /// The record of the call that the body runs, whoever made it.
+    record: Variable,
     /// Another body can enter this one, and gets its result.
     entered: bool,
     carry_sig: Sig,
@@ -3872,7 +3864,7 @@ impl Emit<'_> {
         }
         let pc = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(pc).bits() as i64);
-        called::comes_back(b, bits);
+        called::comes_back(b, [self.ctx, self.steps], bits);
     }
 
     fn block(&self, pc: u32) -> Result<Block, String> {
@@ -4006,14 +3998,23 @@ impl Emit<'_> {
 
     // ----- the context -------------------------------------------------------
 
+    /// What the runtime says where it enters the body: where the frame is and the call's
+    /// record, both of which stay there, and the steps that are left.
+    fn finds_the_context(&self, b: &mut Builder) {
+        let ctx = b.use_var(self.ctx);
+        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
+        b.def_var(self.frame, frame);
+        let record = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+        b.def_var(self.record, record);
+        self.reload_context(b);
+    }
+
     /// What the body takes from the context again when the interpreter
-    /// has run: the frame's address and the steps left. No list is in
+    /// has run: the steps left. No list is in
     /// view after it: the interpreter may have grown one, or put
     /// another value in its register.
     fn reload_context(&self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        b.def_var(self.frame, frame);
         let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         b.def_var(self.steps, steps);
         self.forget_views(b);
@@ -5465,9 +5466,8 @@ impl Emit<'_> {
 
     /// A guess's leave (decision 0010, section 4): `back` is written to
     /// the frame, each register from its machine register as the type
-    /// it is held as; the steps left go to the context; the context's
-    /// flags get the mark that tells the runtime this stop is a
-    /// guess's; and the body returns `At(pc)`.
+    /// it is held as; the context's flags get the mark that tells the
+    /// runtime this stop is a guess's; and the body returns `At(pc)`.
     ///
     /// `back` is every register whose current value is in a machine
     /// register and not in the frame and that is read again
@@ -5480,7 +5480,6 @@ impl Emit<'_> {
         for (r, t) in back {
             self.write_back(b, pc, *r, *t);
         }
-        self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
         let was = b.ins().load(types::I32, ctx, CTX_FLAGS);
         let mark = b
@@ -5495,7 +5494,6 @@ impl Emit<'_> {
     /// whole.
     fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.sync(b, pc);
-        self.flush_steps(b);
         self.stops(b, Stop::At, pc);
         self.filled = true;
     }
@@ -5781,7 +5779,7 @@ impl Emit<'_> {
         let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
         self.load_due(b, from);
-        called::comes_back(b, stop);
+        called::comes_back(b, [self.ctx, self.steps], stop);
         Ok(())
     }
 
@@ -6300,10 +6298,9 @@ impl Emit<'_> {
         b.ins().brif(two, raised, none);
         b.switch_to_block(raised);
         b.set_cold_block(raised);
-        self.flush_steps(b);
         // Which call in place this is in was said before the runtime ran it.
         let bits = b.ins().iconst(types::I64, Stop::Raised(at).bits() as i64);
-        called::comes_back(b, bits);
+        called::comes_back(b, [self.ctx, self.steps], bits);
         b.switch_to_block(ran);
         self.is_back(b, pc);
         self.hide(b, &read);
@@ -6627,8 +6624,7 @@ impl Emit<'_> {
             }
             Op::STEPS => {
                 let s = b.use_var(self.steps);
-                let left = b.ins().iadd_imm_s(s, -i64::from(d.b_u));
-                let spent = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
+                let (left, spent) = b.ins().take_away(s, i64::from(d.b_u));
                 let out = b.create_block();
                 let on = b.create_block();
                 b.set_cold_block(out);
@@ -7935,8 +7931,10 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// function out of what a body says that it captures, with no frame either
 /// ([`walk::captured_here`]).
 /// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
-/// thing that may lie in it by itself. None has any yet.
-const _: () = assert!(cig_native::INTERFACE == 20);
+/// thing that may lie in it by itself. None has any yet. From interface 21 on a function's registers
+/// and the records of calls stay where they are, and a call hands over where the function's are, the
+/// steps that are left and the record that the caller has written ([`called`]).
+const _: () = assert!(cig_native::INTERFACE == 21);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
