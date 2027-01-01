@@ -610,6 +610,15 @@ impl<'m> Bares<'m> {
         }
     }
 
+    /// Whether a function may be called from inside of `func` where that is in place: by an
+    /// instruction of its own, or by the function that a builtin's walk in it has in place. The
+    /// runtime makes frames of all calls around the one that is made, and that one may be `deep`.
+    fn may_call(&self, func: u32, deep: usize) -> bool {
+        let mut walks = self.handed.range((func, 0)..=(func, u32::MAX));
+        self.at(func).is_none_or(|bare| bare.calls)
+            || walks.any(|(_, of)| deep == 0 || self.may_call(of.func, deep - 1))
+    }
+
     /// Function `func` calls one that a map has, under a name of the runtime's.
     pub(crate) fn is_known_to_call(&mut self, func: u32) {
         if let Some(Some(bare)) = self.bare.get_mut(func as usize) {
@@ -929,7 +938,7 @@ pub(crate) struct Call {
     /// It is a `callf`, which names its function.
     by_index: bool,
     /// The runtime reads the function of a frame of it from the register below its first:
-    /// it's called through a value, and captured something or calls others.
+    /// it's called through a value, and captured something or calls others ([`Bares::may_call`]).
     is_read: bool,
     /// Only the short way of its function is there ([`Short`]), and the call behind it.
     pub(crate) is_short: bool,
@@ -1821,7 +1830,8 @@ impl Splicer<'_, '_> {
         let each = || funcs.iter().filter_map(|func| bares.at(*func));
         let reads = |p: u32| each().all(|bare| bare.lendable.get(p as usize) == Some(&true));
         let lendable = (0..d.b_u).filter(|p| reads(*p)).map(Some);
-        let function = (!each().any(|bare| bare.calls)).then_some(None);
+        let is_read = funcs.iter().any(|func| bares.may_call(*func, DEEP));
+        let function = (!is_read).then_some(None);
         let lendable: Vec<Option<u32>> = function.into_iter().chain(lendable).collect();
         let each = match targets.contains(&d.pc) {
             true => Vec::new(),
@@ -2250,7 +2260,9 @@ impl Splicer<'_, '_> {
             first,
             regs: f.reg_count,
             by_index,
-            is_read: !by_index && walk.is_none() && (bare.captures || bare.calls),
+            is_read: !by_index
+                && walk.is_none()
+                && (bare.captures || self.bares.may_call(placed.func, DEEP)),
             is_short,
             walk,
             turns: bare.turns,
