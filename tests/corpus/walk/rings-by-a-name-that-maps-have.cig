@@ -1,0 +1,245 @@
+# As `rings-by-every-way`, but for one thing: some map has a function under each of these names. So
+# the compiler has to find out first whether a call means that one or the library's.
+# (At the end everything has gone. The suite counts that.)
+
+stick OWN = {
+  pop: pack(x) => x,
+  get: pack(x) => x,
+  first: pack(x) => x,
+  slice: pack(x) => x,
+  reverse: pack(x) => x,
+  map: pack(x) => x,
+  filter: pack(x) => x,
+  find: pack(x) => x,
+  reduce: pack(x) => x,
+  zip: pack(x) => x,
+  insert: pack(x) => x,
+  extend: pack(x) => x,
+  push: pack(x) => x,
+  values: pack(x) => x,
+  entries: pack(x) => x,
+  merge: pack(x) => x,
+  set: pack(x) => x,
+  remove: pack(x) => x,
+}
+
+pull by_popped(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].pop()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].pop()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_got(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].get(0)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].get(0)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_instead(n) {
+  roll a = {to: null, n: n}
+  roll t = [].get(0, a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [].get(0, b)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_first(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].first()
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].first()
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_slice(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].slice(0, 1)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].slice(0, 1)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_back(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].reverse()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].reverse()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_made(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].map(pack(x) => a)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].map(pack(x) => b)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_filter(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].filter(pack(x) => true)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].filter(pack(x) => true)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_find(n) {
+  roll a = {to: null, n: n}
+  roll t = [a].find(pack(x) => true)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [b].find(pack(x) => true)
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_reduced(n) {
+  roll a = {to: null, n: n}
+  roll t = [[a]].reduce(pack(all, x) => x, null)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [[b]].reduce(pack(all, x) => x, null)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_zipped(n) {
+  roll a = {to: null, n: n}
+  roll t = [[a]].zip([1])[0][0][0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [[b]].zip([1])[0][0][0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_inserted(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].insert(0, a)[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].insert(0, b)[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_extended(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].extend([a])[1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].extend([b])[1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_pushed(n) {
+  roll a = {to: null, n: n}
+  roll t = [1].push(a)[1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = [1].push(b)[1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_values(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.values()[0]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.values()[0]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_entries(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.entries()[0][1]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.entries()[0][1]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_merged(n) {
+  roll a = {to: null, n: n}
+  roll t = {}.merge({x: a}).x
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {}.merge({x: b}).x
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_asked(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.get("x")
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.get("x")
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_put(n) {
+  roll a = {to: null, n: n}
+  roll t = {}.set("x", a)["x"]
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {}.set("x", b)["x"]
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_taken(n) {
+  roll a = {to: null, n: n}
+  roll t = {x: a}.remove("x")
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = {x: b}.remove("x")
+  snuff a.to[0].n + b.to.n
+}
+
+pull by_its_own(n) {
+  roll a = {to: null, n: n}
+  roll t = OWN.pop(a)
+  a.to = [t]
+  roll b = {to: null, n: n}
+  b.to = OWN.pop(b)
+  snuff a.to[0].n + b.to.n
+}
+
+stick WAYS = [
+  by_popped,
+  by_got,
+  by_instead,
+  by_first,
+  by_slice,
+  by_back,
+  by_made,
+  by_filter,
+  by_find,
+  by_reduced,
+  by_zipped,
+  by_inserted,
+  by_extended,
+  by_pushed,
+  by_values,
+  by_entries,
+  by_merged,
+  by_asked,
+  by_put,
+  by_taken,
+  by_its_own,
+]
+
+roll all = []
+for way in WAYS {
+  for n in 0..3 {
+    all.push(way(n))
+  }
+}
+exhale all.join(" ")

@@ -718,6 +718,25 @@ fn what_nothing_calls_gets_no_body_and_what_is_called_seldom_only_its_loops() {
     assert!(!out.bodies[1].resumes.contains(&0), "{:?}", out.bodies[1]);
 }
 
+/// The VM runs what a function begins with up to its first native instruction. A variable that a walk's
+/// function shares has a cell in the bytecode, and that is made there. A body that has none begins where
+/// its function does.
+#[test]
+fn a_body_begins_where_its_function_does_if_only_cells_stood_in_front() {
+    let begins = |more: &str| {
+        let src = format!("pull each(xs, f) {{\n  for x in xs {{ f(x) }}\n}}\npull sums(xs) {{\n  roll t = 0\n  roll n = 1\n{more}  each(xs, pack(x) {{\n    t += x\n    n = n * 2\n  }})\n  snuff [t, n]\n}}\nfor i in 0..100 {{ sums([i, 2, 3]) }}\n");
+        let ast = cigscript::syntax::parse(&src).expect("the script parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "t.cig").expect("the script lowers");
+        let m = cigscript::cig_bytecode::parse_module(&bytes).expect("the module reads");
+        let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+        let sums = out.bodies.iter().find(|body| body.func == 2);
+        sums.expect("one for `sums`").resumes[0]
+    };
+    assert_eq!(begins(""), 0);
+    // A function that is made shares one of the two, so that one has its cell.
+    assert!(begins("  stick g = pack() => t\n") > 0);
+}
+
 #[test]
 fn a_call_among_enough_native_work_is_carried_in_a_stretch() {
     let out = bodies(&work_and_call(), Rule::Loops, Arch::X86_64).expect("bodies");
@@ -2344,6 +2363,7 @@ mod runs {
     mod replaced;
     mod shared;
     mod stays;
+    mod stored;
     mod texts;
     mod tries;
     mod truth;
@@ -3009,7 +3029,7 @@ mod runs {
             self.move_list();
             answer
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
+        fn step_in(&mut self, ctx: &mut Context, _pc: u32) -> bool {
             wreck_registers();
             self.within.push(ctx.within);
             ctx.within != 0
@@ -3122,6 +3142,12 @@ mod runs {
             *value = Value::list(items.into_iter().cycle().take(all).collect());
             true
         }
+        fn stored(receiver: &Value, given: &Value, by_its_holder: bool, on_the_way: bool) {
+            wreck_registers();
+            HAD.set(holders(receiver));
+            let told = (laid_as(receiver), laid_as(given), by_its_holder, on_the_way);
+            TOLD.with_borrow_mut(|all| all.push(told));
+        }
         fn make_room(list: &Value) -> u64 {
             wreck_registers();
             ROOM_MADE.set(ROOM_MADE.get() + 1);
@@ -3170,11 +3196,20 @@ mod runs {
         }
     }
 
+    /// A store that the runtime heard of, by the two words of each value.
+    type Told = ((u8, u64), (u8, u64), bool, bool);
+
     thread_local! {
         /// How much room each list was to have that a body asked for, in order.
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// The same of each map.
         static MAP_ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// What was put where it may have closed a ring: into which list or map, what, whether the
+        /// body's register was one of its holders, and whether a value was on its way.
+        static TOLD: RefCell<Vec<Told>> = const { RefCell::new(Vec::new()) };
+        /// How many had the list or the map that something was put into, when the runtime last
+        /// heard of that.
+        static HAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// How often a list was given room for one item more.
         static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// How often a body asked what the runtime says of two values.
@@ -3373,6 +3408,34 @@ mod runs {
         let mut frame = at_the_loop(total, i);
         frame.extend([Value::Null, Value::Null, Value::Null]);
         frame
+    }
+
+    /// Where a body leaves for something that comes seldom, it says so as at a guess that failed, if
+    /// there's a next build: that one has code for it. A function with a call in place knows whether
+    /// there is one as any other does.
+    #[test]
+    fn what_comes_seldom_in_a_call_in_place_is_told_to_the_next_build() {
+        // `f(x, i) { if x { snuff 1 }; snuff 2 }`. The first turn finds `x` in R7.
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::TEST, 0, 1),
+            Instr::asbx(Op::LOADINT, 2, 2),
+        ];
+        let mut m = loop_that_calls(small(work, Vec::new()));
+        m.main.instrs[6] = Instr::abc(Op::MOV, 6, 7, 0);
+        let runs = profile_of(0, Vec::new());
+        for seen in [None, Some(&runs)] {
+            let (code, rows) = load_from(&m, Rule::Every, Mode::Walked, seen);
+            assert_eq!(rows[0].calls.len(), 1, "the call is in place");
+            let mut frame = at_the_call(0, 0);
+            // Its block doesn't say whether it has any keys.
+            frame[7] = Value::record(cigscript::shape::Entries::unshaped(0));
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert!(matches!(stop, Stop::At(_)) && ctx.within != 0, "{stop:?}");
+            let counts = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            assert_eq!(counts, seen.is_some());
+        }
     }
 
     #[test]

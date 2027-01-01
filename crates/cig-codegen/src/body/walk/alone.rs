@@ -74,7 +74,10 @@ impl Walk<'_> {
         let changes = asks.changes(on);
         if changes {
             let given = asks.args.iter().filter_map(|arg| arg.reg());
-            self.hold_what_may_go(b, (pc, next), given);
+            self.hold_what_may_go(b, (pc, next), given.clone());
+            for r in given {
+                self.says_where_it_leads(b, r);
+            }
         }
         let what = self.given_alone(b, d, &asks, number)?;
         if changes {

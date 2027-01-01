@@ -1,0 +1,161 @@
+# Lists and maps that lead back to themselves: whoever holds one holds all of it, and it holds
+# itself. The machine code says to the runtime where something may have closed such a ring. Nothing
+# of it may go while the script has a part of it, and all of it goes when nobody has.
+
+pull pair(i) {
+  stick a = {n: i, to: null}
+  stick b = {n: 1, to: a}
+  a.to = b
+  snuff a
+}
+pull own(i) {
+  stick a = [i]
+  a.push(a)
+  stick b = [i, 0]
+  b[1] = b
+  stick c = [i]
+  c.insert(0, c)
+  snuff a[1][1][0] + b[1][0] + c[0][1]
+}
+# The same list in a variable that a function shares, and in one of its own.
+pull by_two_names(i) {
+  roll a = null
+  stick len = pack() => a.len()
+  stick b = [i]
+  a = b
+  a.push(b)
+  b.push(a)
+  snuff len() + a[1][2][0]
+}
+pull under_keys(i) {
+  stick a = {n: i}
+  stick b = {a: a}
+  a["k${i % 5}"] = b
+  stick c = {n: i}
+  c.set("c", [c])
+  snuff a["k${i % 5}"].a.n + c.c[0].n
+}
+pull longer(i) {
+  stick a = [i]
+  stick b = [[a], 2]
+  a.extend(b)
+  stick o = {n: i, l: []}
+  o.l = o.l + [o]
+  o.l += [{of: o}]
+  snuff a[1][0][0] + o.l[1].of.l[0].n
+}
+# By a method whose list has one holder, the field that it's in.
+pull by_a_method(i) {
+  stick o = {n: i, l: [1], m: {}}
+  o.l.insert(0, o)
+  o.l.extend([[o], 2])
+  o.m.set("o", o)
+  snuff o.l[0].n + o.l[2][0].n + o.m.o.n
+}
+pull both_ways(n) {
+  stick first = {n: n, next: null, back: null}
+  roll last = first
+  for k in 0..6 {
+    stick one = {n: n + k, next: null, back: last}
+    last.next = one
+    last = one
+  }
+  snuff first
+}
+pull grown(up, deep) {
+  stick node = {deep: deep, up: up, children: []}
+  if deep > 0 { for k in 0..2 { node.children.push(grown(node, deep - 1)) } }
+  snuff node
+}
+pull graph(n) {
+  roll all = []
+  for i in 0..5 { all.push({n: n + i, out: [], into: []}) }
+  for i in 0..5 {
+    stick to = all[(i * 2 + 1) % 5]
+    all[i].out.push(to)
+    to.into.push(all[i])
+  }
+  snuff all
+}
+# Opened, closed again, and tied to one that stays.
+pull opened(i, keeps) {
+  stick a = {n: i}
+  stick b = {a: a}
+  a.b = b
+  a.b = null
+  stick n = b.a.n
+  a.b = [b]
+  if i % 40 == 7 { keeps.push(b); a.of = keeps }
+  snuff n + a.b[0].a.n
+}
+# What is made here leads nowhere, until it gets something. In a loop that comes further down.
+pull given(xs, ys, n) {
+  roll t = 0
+  for i in 0..n {
+    stick a = [i]
+    xs[i % 2] = a
+    t += xs[0].len()
+    a.push(ys)
+    ys[i % 2] = a
+    t += ys[i % 2][1][i % 2][0]
+  }
+  snuff t
+}
+pull again(xs, n) {
+  roll t = 0
+  roll a = [0]
+  for i in 0..n {
+    xs[0] = a
+    t += xs[0].len()
+    a.push(xs)
+    if a.len() > 3 { a = [i] }
+  }
+  snuff t
+}
+pull fails(i) {
+  try {
+    stick a = {n: i}
+    a.b = {a: [a]}
+    if i % 2 == 0 { cough "no" }
+    snuff a.b.a[0].n
+  } ashtray e { snuff 1 }
+}
+pull with_functions(n, up) {
+  stick self = {n: n, up: up, below: []}
+  self.get = pack() => self.n
+  self.add = pack(k) { self.below.push(with_functions(k, self)); snuff self }
+  snuff self
+}
+# A part of it is read on, when nothing but it holds the rest. Meanwhile the runtime hears of another ring, and of a
+# function, and it may look for what nobody can ask for any more.
+pull reads_on(i, how) {
+  roll x = {n: i, v: {n: i % 9, back: null}, k: [[i], {n: 2}]}
+  stick r = x.v
+  stick k = x.k
+  if how == 0 { r.back = x } else if how == 1 { k[0] = x } else { k.push(x) }
+  x = null
+  stick o = {n: i, me: null}
+  o.me = o
+  stick made = pack(y) => y + i
+  r.more = {of: [r]}
+  snuff r.n + k.len() + k[1].n + made(1) + r.more.of[0].n
+}
+# A part of it is all that is left.
+pull a_part(i) { snuff both_ways(i).next.next }
+
+stick keeps = []
+roll t = 0
+roll part = null
+for i in 0..500 {
+  t += pair(i).to.to.n + own(i) + by_two_names(i) + under_keys(i) + longer(i)
+  t += by_a_method(i)
+  t += both_ways(i).next.next.back.n + grown(null, 2).children[1].up.deep
+  t += graph(i)[3].out[0].n + opened(i, keeps) + fails(i)
+  t += with_functions(i, null).add(2).add(3).below[1].up.get()
+  t += reads_on(i, i % 3)
+  if part != null { t += part.back.back.n + part.next.next.n }
+  part = a_part(i)
+  t = t % 1000003
+}
+exhale t, keeps.len(), keeps[3].a.of.len(), keeps[3].a.b[0].a.n
+exhale given([null, null], [null, null], 300), again([null], 200)

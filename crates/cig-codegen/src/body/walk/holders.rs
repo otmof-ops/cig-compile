@@ -82,24 +82,36 @@ impl Walk<'_> {
     /// The value that register `r` was given a moment ago was read out of `of`.
     pub(super) fn came_out_of(&mut self, r: u32, of: Option<Value>, by: By) {
         if let (Some(at), Some(of)) = (self.block_in(r), of) {
-            self.out_of.insert(at.index(), (of, by));
-            let (what, lies) = (at, true);
-            self.picture.is_read_out(ReadOut { what, of, by, lies });
+            let (what, pc, lies) = (at, self.here, true);
+            let holds = |reg: &Reg| reg.stored && reg.what.at() == Some(of);
+            let held = self.picture.regs.iter().position(holds);
+            let out = ReadOut {
+                what,
+                of,
+                by,
+                pc,
+                held: held.map(|r| r as u32),
+                lies,
+            };
+            self.picture.is_read_out(out);
         }
     }
 
     /// Whether what register `r` has was reached by way of what lies in `link`, a field of a
     /// map or an item of a list, or lies there itself.
     fn was_reached_by(&self, r: u32, link: (Value, By)) -> bool {
+        if let Some(says) = self.g.holds_early {
+            return says;
+        }
         let mut at = self.block_in(r);
         for _ in 0..DEEP {
-            let Some(out) = at.and_then(|at| self.out_of.get(&at.index())) else {
+            let Some(out) = at.and_then(|at| self.picture.came_from(at)) else {
                 return false;
             };
-            if *out == link {
+            if (out.of, out.by) == link {
                 return true;
             }
-            at = Some(out.0);
+            at = Some(out.of);
         }
         false
     }
@@ -144,7 +156,12 @@ impl Walk<'_> {
         due.extend(given.filter(is_lent));
         due.sort_unstable();
         due.dedup();
-        due.retain(|r| self.picture.regs[*r as usize].may_lose_it());
+        // (It may also look for what holds nothing but itself: [`Walk::while_it_looks`].)
+        let may_go = |r: &u32| {
+            let reg = &self.picture.regs[*r as usize];
+            reg.may_lose_it() || reg.is_lent() && !self.hangs_on_a_place(next, *r)
+        };
+        due.retain(may_go);
         self.hold(b, at, due);
     }
 
@@ -156,18 +173,21 @@ impl Walk<'_> {
         if is_kept(by) || is_kept(self.picture.regs[r as usize].by) {
             return false;
         }
+        if let Some(says) = self.g.holds_early {
+            return says;
+        }
         let mut at = self.block_in(r);
         for _ in 0..DEEP {
             let Some(block) = at else { return true };
-            let Some((of, through)) = self.out_of.get(&block.index()) else {
+            let Some(out) = self.picture.came_from(block) else {
                 let mut regs = self.picture.regs.iter();
                 return !regs
                     .any(|reg| reg.lies() == at || reg.by == By::Always && reg.what.at() == at);
             };
-            if *through == by {
+            if out.by == by {
                 return true;
             }
-            at = Some(*of);
+            at = Some(out.of);
         }
         true
     }
@@ -189,7 +209,7 @@ impl Walk<'_> {
 
     /// The registers that are lent what they have, and are read from `next` on. One that is
     /// counted and about to be written has its holder already.
-    fn all_lent(&self, next: u32) -> Vec<u32> {
+    pub(super) fn all_lent(&self, next: u32) -> Vec<u32> {
         let is = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
             reg.is_lent() && !reg.counted && self.is_live(next, *r)
@@ -199,7 +219,7 @@ impl Walk<'_> {
 
     /// Each of the registers `due`, which are lent what they have, gets a holder of its own.
     /// The bytecode goes on at `at` if the body has to leave.
-    fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
+    pub(super) fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
         let owns = |r: &u32| self.picture.regs[*r as usize].owns;
         if b.is_cold() && due.iter().any(owns) {
             let due = self.with_what_hangs_there(at, due);
@@ -265,10 +285,8 @@ impl Walk<'_> {
             if regs.any(|(q, reg)| has(q, reg, block)) || ups.any(|up| up.at() == at) {
                 return true;
             }
-            let mut out = self.picture.read_out.iter();
-            at = out
-                .find(|out| out.lies && out.what == block)
-                .map(|out| out.of);
+            let out = self.picture.came_from(block).filter(|out| out.lies);
+            at = out.map(|out| out.of);
         }
         false
     }

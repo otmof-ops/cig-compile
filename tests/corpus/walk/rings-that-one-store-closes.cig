@@ -1,0 +1,208 @@
+# Things that hold themselves by way of one store, each where a compiler could think that it needn't tell the runtime of it. One
+# that it doesn't tell of stays until the run ends, which a build that counts its values sees.
+roll cur = null
+stick kept = [null]
+stick shown = [null]
+stick CLASS = {name: pack(x) => x + 1}
+pull made(n) { snuff {n: n, of: null} }
+# The receiver is lent: by a field of what goes into it, which says by now that it leads nowhere.
+pull ties(m) { m.v.up = m; m.l.push(m); snuff m.v.up.n + m.l[1].n }
+pull lent(n) {
+  stick m = {n: n, v: {n: 1, up: null}, l: [n]}
+  kept[0] = m
+  stick t = ties(m)
+  kept[0] = null
+  snuff t
+}
+# A function too large to go in place of its call. What it puts where is known to nobody behind that.
+pull far(a, x, k) {
+  roll s = k
+  if s > 0 { s = s * 2 % 97 } else { s += 1 }
+  if s > 1 { s = s * 3 % 98 } else { s += 2 }
+  if s > 2 { s = s * 4 % 99 } else { s += 3 }
+  if s > 3 { s = s * 5 % 100 } else { s += 4 }
+  if s > 4 { s = s * 6 % 101 } else { s += 5 }
+  if s > 5 { s = s * 7 % 102 } else { s += 6 }
+  if s > 6 { s = s * 8 % 103 } else { s += 7 }
+  if s > 7 { s = s * 9 % 104 } else { s += 8 }
+  a.l[k].up = x
+  snuff s
+}
+pull called(n) {
+  stick x = {n: 1, up: null}
+  stick a = {n: n, l: [{n: 2, up: null}, {n: 3, up: null}]}
+  stick s = far(a, x, n % 2)
+  x.up = a
+  stick m = {n: n, l: [{n: 1, up: null}]}
+  stick y = {n: 3, of: m}
+  snuff s + x.up.n + far(m, y, 0) + m.l[0].up.n
+}
+# On one of two ways a part gets what the whole goes into behind both.
+pull joined(n) {
+  stick x = {n: 1, up: null}
+  stick a = {n: n, l: [{n: 2, up: null}, {n: 3, up: null}]}
+  if n % 2 == 1 {
+    stick v = a.l[n % 2]
+    v.up = x
+  } else {
+    x.n = 3
+  }
+  x.up = a
+  snuff x.up.n
+}
+# It was read out of what was made a moment ago, by an index that only the run knows.
+pull part(n) {
+  stick a = {n: n, l: [{n: 1, up: null}, {n: 2, up: null}]}
+  stick v = a.l[n % 2]
+  v.up = a
+  snuff v.up.n
+}
+# What goes in came out of there, and was taken out meanwhile.
+pull back(n) {
+  stick l = [{n: n, up: null}]
+  stick m = {n: n, a: {n: 1, up: null}}
+  stick x = l[0]
+  stick y = m.a
+  l[0] = null
+  m.a = null
+  x.up = l
+  y.up = m
+  l[0] = x
+  m.a = y
+  snuff l[0].up.len() + m.a.up.n
+}
+# Two have it under the same name. It's read out of both, taken out of one, and put back there.
+pull put_back(n) {
+  stick x = {n: n, next: null, up: null}
+  stick a = {next: x}
+  stick b = {n: 1, next: x}
+  stick mine = a.next
+  stick t = b.next.n
+  b.next = null
+  mine.up = b
+  b.next = mine
+  snuff t + b.next.up.n
+}
+# It came back out of a list under another name.
+pull popped(n) {
+  stick a = {n: n, up: null}
+  stick l = []
+  l.push(a)
+  stick w = l.pop()
+  w.up = a
+  snuff w.up.n
+}
+# The runtime put it somewhere, and it said then where it leads. So does what is in it.
+pull elsewhere(n) {
+  stick k = kept
+  stick v = {n: 1, up: null}
+  stick a = {n: n, v: v}
+  k.insert(0, a)
+  v.up = a
+  stick b = {n: n, l: []}
+  k.insert(0, b)
+  b.l.push(b)
+  k.remove(0)
+  k.remove(0)
+  snuff a.v.up.n + b.l[0].n
+}
+# It's an object, and what is in it beside its class may be anything.
+pull object(n) {
+  shown[0] = {class: CLASS, n: 3, v: n}
+  roll v = 5
+  if n % 2 == 1 { v = {n: n, up: null} }
+  stick o = {class: CLASS, n: 3, v: v}
+  if n % 2 == 1 { v.up = o }
+  snuff o.class.name(o.n) + shown[0].v
+}
+# The one who gets it was a leaf, and nobody else has it. The one who has both says what it gets so far.
+pull leaf(n) {
+  stick a = {n: n, up: null}
+  stick o = made(n)
+  a.up = o
+  o.of = a
+  stick l = [n]
+  stick p = made(n)
+  l.push(p)
+  p.of = l
+  snuff o.of.up.n + p.of[1].n
+}
+# A list is being put together in an object, and somebody else has it, or takes it out of there.
+pull given(n, o) { snuff {n: n, o: o} }
+pull takes(n) {
+  stick was = cur.to
+  cur.to = [{n: n % 4}]
+  cur = null
+  snuff {n: n % 20, to: was}
+}
+pull shared(n) {
+  stick node = {n: n, to: []}
+  stick o = {n: 2, l: node.to}
+  node.to.push(given(3, o))
+  snuff node.to[0].o.l.len() + n
+}
+pull taken(n) {
+  stick node = {n: n % 10, to: [{n: 3}]}
+  cur = node
+  node.to.push(takes(n))
+  snuff node.to.len() + n
+}
+pull read_before(n) {
+  stick node = {n: n % 10, to: [{n: 3}]}
+  cur = node
+  stick l = node.to
+  l.push(takes(n))
+  snuff l.len() + n
+}
+# It may be a list or a map, and a sum in front of it was of texts.
+pull either(all, ks, ys) {
+  roll t = 0
+  for i in 0..4 {
+    stick z = ys[i] + ys[i]
+    stick x = all[i]
+    x[ks[i]] = {n: i, of: x}
+    t += str(z).len() + x[ks[i]].n
+  }
+  snuff t
+}
+pull both(n) {
+  stick ks = [0, "up", 0, "up"]
+  stick t = either([[n], {n: n, up: null}, [3], {n: 4, up: null}], ks, [1, 2, "a", "b"])
+  snuff t + either([[n], {n: n, up: null}, [3], {n: 4, up: null}], ks, ["a", 2, 3, "b"])
+}
+# Two things name each other, turn after turn. Each is read out of the other, and on a way aside under another name.
+pull linked(n) {
+  stick l = [n % 13]
+  stick a = {n: n % 13, l: l}
+  l[0] = {n: n, next: a}
+  snuff l[0]
+}
+pull sums(a, b) { snuff a.n + b.n }
+pull peers(n) {
+  roll t = 0
+  stick first = linked(1)
+  for turn in 0..n {
+    stick p = linked(turn)
+    t += sums(p, first)
+    stick q = linked(turn + 1)
+    q.peer = first
+    t += q.peer.n
+    first.peer = q
+    t += first.peer.n
+  }
+  snuff t
+}
+pull all_of(n) {
+  roll t = 0
+  for i in 0..n {
+    t += lent(i) + part(i) + back(i) + popped(i) + elsewhere(i)
+    t += object(i) + leaf(i) + both(i) + shared(i) + taken(i) + read_before(i)
+    t += called(i) + put_back(i)
+  }
+  snuff t
+}
+exhale all_of(60)
+roll t = 0
+for i in 0..60 { t += joined(i) }
+exhale t
+exhale peers(60)

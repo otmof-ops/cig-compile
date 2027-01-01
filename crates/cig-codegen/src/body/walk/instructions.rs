@@ -90,6 +90,7 @@ impl Walk<'_> {
         }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        self.keeps_what_is_fresh(d);
         if !self.picture.unheld.is_empty() || !self.picture.unwritten.is_empty() {
             let has = |r: u32| self.picture.regs[r as usize].what;
             if !self.lets_nothing_go(d, &has) {
@@ -347,14 +348,15 @@ impl Walk<'_> {
             }
             Op::GETFIELD => self.getfield(b, d)?,
             Op::SETFIELD => {
-                let by = By::Field(self.name(d.b_u));
-                self.picture.goes_from(Some(by));
+                let put = self.will_put(b, d, (d.a, d.c))?;
                 self.setfield(b, d)?;
+                self.tells(b, d, put)?;
             }
             Op::GETINDEX => self.getindex(b, d)?,
             Op::SETINDEX => {
-                self.picture.goes_from(None);
+                let put = self.will_put(b, d, (d.a, d.c))?;
                 self.setindex(b, d)?;
+                self.tells(b, d, put)?;
             }
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
@@ -396,7 +398,11 @@ impl Walk<'_> {
             Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
                 self.call_method(b, d)?;
             }
-            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM if is_push(self.g.f, d) => {
+                let put = self.will_put(b, d, (d.a, d.a + 1))?;
+                self.push(b, d)?;
+                self.tells(b, d, put)?;
+            }
             Op::CALLM | Op::CALLM_L if popped_from(self.g.f, d).is_some() => self.pop(b, d)?,
             Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
