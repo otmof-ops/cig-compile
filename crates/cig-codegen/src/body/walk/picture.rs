@@ -554,6 +554,11 @@ impl Picture {
         }
     }
 
+    /// What `what` was read out of last, on the way here.
+    pub(super) fn came_from(&self, what: Value) -> Option<ReadOut> {
+        self.read_out.iter().find(|out| out.what == what).copied()
+    }
+
     /// `out` was read a moment ago.
     pub(super) fn is_read_out(&mut self, out: ReadOut) {
         /// In a long function the oldest one is forgotten.
@@ -741,6 +746,8 @@ pub(super) struct Head {
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,
+    /// As [`Picture::read_out`].
+    pub(super) read_out: Vec<ReadOut>,
     /// As [`Picture::inside`] and [`Picture::most`].
     pub(super) inside: Vec<(Value, Value)>,
     pub(super) stops: Option<Least>,

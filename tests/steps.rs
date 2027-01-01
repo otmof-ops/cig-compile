@@ -203,6 +203,12 @@ pull count(x) { seen = x }
 pull refuse(x) { cough x }
 pull over(a, b) { snuff a / b }
 pull tried(a, b) { try { snuff a / b } ashtray { snuff 1 } }
+pull each(xs, f) { for x in xs { f(x) } }
+pull fold(xs, t, f) { for x in xs { t = f(t, x) }; snuff t }
+pull each_of(o, f) { each(o.all, f) }
+pull until(xs, f) { for x in xs { if f(x) { snuff x } }; snuff null }
+pull kept(xs, f) { roll all = []; for x in xs { all.push(f(x)) }; snuff all }
+pull added(xs) { roll t = 0; each(xs, pack(x) { t += x }); snuff t }
 ";
 
 /// The loops, with so many turns each, written into `folder`: a program for each kind of value that
@@ -562,7 +568,9 @@ const LONG: [&str; 3] = [
 /// suite's programs has such a function but those of [`LONG`], and those do.
 #[test]
 fn a_function_is_made_a_plainer_way_only_if_it_is_named() {
-    use cig_codegen::{script_section_from, BackEnd, For, Mode, Rule, OLDER_WAY, SECOND_WAY};
+    use cig_codegen::{
+        script_section_from, BackEnd, For, Mode, Rule, ALONE_WAY, OLDER_WAY, SECOND_WAY,
+    };
     let cig = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from);
     let own = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
     let corpus = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus"));
@@ -596,7 +604,8 @@ fn a_function_is_made_a_plainer_way_only_if_it_is_named() {
                 for one in made.bodies.iter().filter(|one| one.compiled) {
                     bodies += 1;
                     let is_plain = |said: &&String| {
-                        said.starts_with(OLDER_WAY) || said.starts_with(SECOND_WAY)
+                        let plainer = [OLDER_WAY, SECOND_WAY, ALONE_WAY];
+                        plainer.iter().any(|way| said.starts_with(way))
                     };
                     if let Some(said) = one.narrowed.iter().find(is_plain) {
                         let which = format!("{} fn{} {rule:?}", program.name, one.func);

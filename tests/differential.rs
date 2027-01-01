@@ -23,7 +23,9 @@
 //! `every-frame`, the same with every register kept in the frame;
 //! `every-checked`, that with each type the compiler proved held to the
 //! register's real value; `loops`, what the plain one has, for an audit;
-//! `none`, entries alone) and holds each to the
+//! `held-late` and `held-early`, `every` with whoever is lent something
+//! holding it as late as it may, and as early, for a heap that fences
+//! what is freed; `none`, entries alone) and holds each to the
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
@@ -273,6 +275,8 @@ mod trees;
 mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
+#[path = "differential/walkers.rs"]
+mod walkers;
 #[path = "differential/wrapped.rs"]
 mod wrapped;
 use serde::Deserialize;
@@ -960,264 +964,85 @@ fn suite() {
     }
     // Random programs over lists and records that lie in one another
     // ([`nested`]): DIFF_NESTED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_NESTED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::NestedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("NESTED").map(Job::NestedRandom));
     // Random programs whose loops call small functions ([`called`]):
     // DIFF_CALLED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_CALLED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::CalledRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("CALLED").map(Job::CalledRandom));
     // And whose loops call small functions on lists, maps and texts
     // ([`placed`]): DIFF_PLACED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_PLACED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::PlacedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("PLACED").map(Job::PlacedRandom));
     // And whose loops call functions through values ([`through`]):
     // DIFF_THROUGH_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_THROUGH_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::ThroughRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("THROUGH").map(Job::ThroughRandom));
     // Random programs whose lists, maps and variables go by several names
     // ([`shared`]): DIFF_SHARED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_SHARED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::SharedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("SHARED").map(Job::SharedRandom));
     // Random programs whose objects are functions over what they share
     // ([`objects`]): DIFF_OBJECTS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_OBJECTS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::ObjectsRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("OBJECTS").map(Job::ObjectsRandom));
     // Random programs that ask maps for names they may not have ([`fields`]):
     // DIFF_FIELDS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_FIELDS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::FieldsRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("FIELDS").map(Job::FieldsRandom));
     // Random programs that look into maps by texts ([`keyed`]):
     // DIFF_KEYED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_KEYED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::KeyedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("KEYED").map(Job::KeyedRandom));
     // Random programs that look for something in texts ([`sought`]):
     // DIFF_SOUGHT_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_SOUGHT_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::SoughtRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("SOUGHT").map(Job::SoughtRandom));
     // Random programs that call builtins as values ([`builtins`]):
     // DIFF_BUILTINS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_BUILTINS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::BuiltinsRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("BUILTINS").map(Job::BuiltinsRandom));
     // Random programs in which the last holder of something goes ([`held`]):
     // DIFF_HELD_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_HELD_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::HeldRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("HELD").map(Job::HeldRandom));
     // Random programs whose variables get large lists from calls ([`large`]):
     // DIFF_LARGE_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_LARGE_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::LargeRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("LARGE").map(Job::LargeRandom));
     // Random programs about who holds a value for whom ([`lenders`]):
     // DIFF_LENDERS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_LENDERS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("LENDERS").map(Job::LendersRandom));
     // Random programs in which values change places ([`moved`]):
     // DIFF_MOVED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_MOVED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::MovedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("MOVED").map(Job::MovedRandom));
     // Random programs that ask one thing after the other ([`told`]):
     // DIFF_TOLD_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_TOLD_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::ToldRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("TOLD").map(Job::ToldRandom));
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::GridsRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("GRIDS").map(Job::GridsRandom));
     // Random programs of functions that call themselves ([`trees`]):
     // DIFF_TREES_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_TREES_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::TreesRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("TREES").map(Job::TreesRandom));
     // Random programs of functions with a loop ([`turning`]):
     // DIFF_TURNING_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_TURNING_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::TurningRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("TURNING").map(Job::TurningRandom));
     // Random programs whose values are of any kind ([`mixed`]):
     // DIFF_MIXED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_MIXED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::MixedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("MIXED").map(Job::MixedRandom));
     // The other modes' programs with parts of them in a `try`, and with variables
     // that a function inside shares ([`wrapped`]): DIFF_WRAPPED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_WRAPPED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::WrappedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("WRAPPED").map(Job::WrappedRandom));
     // Random programs where a value outlives the place it came from ([`outlives`]):
     // DIFF_OUTLIVES_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_OUTLIVES_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::OutlivesRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("OUTLIVES").map(Job::OutlivesRandom));
     // Random programs whose maps gain keys ([`gaining`]): DIFF_GAINING_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_GAINING_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("GAINING").map(Job::GainingRandom));
+    // Random programs whose functions walk a list with one that they're handed ([`walkers`]):
+    // DIFF_WALKERS_RANDOM=<seed>:<count>.
+    jobs.extend(seeds("WALKERS").map(Job::WalkersRandom));
     // Random programs whose objects have functions that hold them ([`rings`]):
     // DIFF_RINGS_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_RINGS_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::RingsRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("RINGS").map(Job::RingsRandom));
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
-    if let Some((seed, count)) = std::env::var("DIFF_LOOPED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::LoopedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("LOOPED").map(Job::LoopedRandom));
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
     // makes `count` typed programs from seed `seed` and compares each
     // like the hand-written corpus. A program that differs is shrunk
     // to the fewest statements that still differ, as DIFF_RANDOM does.
-    if let Some((seed, count)) = std::env::var("DIFF_TYPED_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::TypedRandom(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("TYPED").map(Job::TypedRandom));
     // Random programs (#7): DIFF_RANDOM=<seed>:<count>. A program that
     // differs is shrunk to the fewest statements that still differ.
-    if let Some((seed, count)) = std::env::var("DIFF_RANDOM").ok().and_then(|v| {
-        let (a, b) = v.split_once(':')?;
-        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
-    }) {
-        for k in 0..count {
-            jobs.push(Job::Random(seed.wrapping_add(k)));
-        }
-    }
+    jobs.extend(seeds("").map(Job::Random));
     // Left to warm themselves: the checkout's `bench/compute`, wherever
     // the warmed way runs. `DIFF_WARMED=self` runs these alone, and the
     // budget sweep alone makes no run without a budget.
@@ -1963,6 +1788,8 @@ enum Job {
     GainingRandom(u64),
     /// `DIFF_RINGS_RANDOM`'s program of this seed.
     RingsRandom(u64),
+    /// `DIFF_WALKERS_RANDOM`'s program of this seed.
+    WalkersRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -2124,6 +1951,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
                 rings::random_case as MakeCase,
             );
             let stmts = rings::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::WalkersRandom(seed) => {
+            let family = (
+                "program of walks of its own",
+                walkers::random_case as MakeCase,
+            );
+            let stmts = walkers::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
@@ -3169,6 +3004,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         _ => !nested::is_one(case),
     };
     if swept {
+        // What the interpreter says at each budget. It's the same for every way.
+        let reference = RefCell::new(BTreeMap::new());
         // A stage a program is the tree-walker, and so is a warmed run of a
         // script the lowering does not take: neither has a sweep.
         for (stage, other) in ways
@@ -3176,7 +3013,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .filter(|(stage, way)| *stage != "a" && (!matches!(way, Way::Warmed { .. }) || lowered))
         {
             the_step_budget_stops_on_the_same_line(
-                tools, case, stage, other, &lay_out, &env, tally,
+                tools, case, stage, other, &reference, &lay_out, &env, tally,
             );
         }
     }
@@ -3298,11 +3135,13 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             ),
             "every-frame" => ("every-frame", "c (every body on the frame)"),
             "every-checked" => ("every-checked", "c (every body checked)"),
+            "held-late" => ("every-held-late", "c (every body, held late)"),
+            "held-early" => ("every-held-early", "c (every body, held early)"),
             "none" => ("none", "c (no body)"),
             other => {
                 panic!(
                     "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
-                     every-checked, loops or none"
+                     every-checked, held-late, held-early, loops or none"
                 )
             }
         })
@@ -3646,12 +3485,15 @@ fn the_builds_from_a_profile(
 /// it when the total is at most 100 steps (or with DIFF_BUDGETS=all);
 /// past that the first 50, fifty more spread over the rest, and the last
 /// 10. DIFF_BUDGETS=0 leaves the sweep out; DIFF_BUDGETS=only runs the
-/// sweep alone, without the modes.
+/// sweep alone, without the modes. `reference` has what the interpreter said
+/// at the budgets that were asked for so far.
+#[allow(clippy::too_many_arguments)]
 fn the_step_budget_stops_on_the_same_line(
     tools: &Tools,
     case: &Case,
     stage: &str,
     other: &Way,
+    reference: &RefCell<BTreeMap<u64, Outcome>>,
     lay_out: &dyn Fn(),
     env: &dyn Fn(&mut Command),
     tally: &mut Tally,
@@ -3703,13 +3545,24 @@ fn the_step_budget_stops_on_the_same_line(
             None => run(&mut c),
         }
     };
+    let interpreted = |max: u64| -> Outcome {
+        let known = reference.borrow().get(&max).cloned();
+        known.unwrap_or_else(|| {
+            let said = side(false, max);
+            // There may be a hundred of them: a long one is asked for again.
+            if said.stdout.len() < 1 << 18 {
+                reference.borrow_mut().insert(max, said.clone());
+            }
+            said
+        })
+    };
     // As in the modes: a program has shown its check's warnings when it
     // was compiled, a warmed run says them as the reference does.
     let warned_at_build = matches!(other, Way::Program(_));
     let stopped = |o: &Outcome| o.stderr.contains("E515");
     // The run's total: the least budget the reference does not stop at.
     let mut hi = 64u64;
-    while stopped(&side(false, hi)) {
+    while stopped(&interpreted(hi)) {
         hi *= 4;
         if hi > 1 << 22 {
             tally
@@ -3721,7 +3574,7 @@ fn the_step_budget_stops_on_the_same_line(
     let mut lo = 0u64;
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
-        if stopped(&side(false, mid)) {
+        if stopped(&interpreted(mid)) {
             lo = mid;
         } else {
             hi = mid;
@@ -3735,7 +3588,7 @@ fn the_step_budget_stops_on_the_same_line(
         .collect();
     let mut differ = None;
     for &max in &budgets {
-        let a = side(false, max);
+        let a = interpreted(max);
         let b = side(true, max);
         if canon(std::slice::from_ref(&a), warned_at_build, false)
             != canon(std::slice::from_ref(&b), false, false)
@@ -3771,6 +3624,26 @@ interpreter: {a:#?}
             )
         },
     );
+}
+
+/// The seeds of the random programs of one kind, `DIFF_<KIND>_RANDOM=<seed>:<count>`. Where that
+/// isn't set `DIFF_EVERY_RANDOM` says it for every kind there is, so a run that wants them all
+/// misses none that came since it was written. (`DIFF_RANDOM` is the kind without a name.)
+fn seeds(kind: &str) -> impl Iterator<Item = u64> {
+    let own = match kind {
+        "" => "DIFF_RANDOM".to_string(),
+        kind => format!("DIFF_{kind}_RANDOM"),
+    };
+    let every = || std::env::var("DIFF_EVERY_RANDOM");
+    let asked = std::env::var(&own).or_else(|_| every()).ok();
+    let (seed, count) = asked.map_or((0, 0), |asked| {
+        let (seed, count) = asked.split_once(':').unwrap_or(("", ""));
+        match (seed.parse::<u64>(), count.parse::<u64>()) {
+            (Ok(seed), Ok(count)) => (seed, count),
+            _ => panic!("{own} is `{asked}`, and not <seed>:<count>"),
+        }
+    });
+    (0..count).map(move |k| seed.wrapping_add(k))
 }
 
 /// A generated program as a case: one real run, from a tree with `out/`.
@@ -4852,7 +4725,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_WALKERS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4879,6 +4752,7 @@ fn generated(case: &Case) -> bool {
         "outlives-random/",
         "gaining-random/",
         "rings-random/",
+        "walkers-random/",
         "keyed-random/",
         "sought-random/",
         "looped-random/",
