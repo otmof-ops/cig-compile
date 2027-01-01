@@ -74,6 +74,14 @@ pull by_a_catch_and_a_call(o, n) {
   roll said = "none"
   roll was = said
   for i in 0..n {
+    # What's said has the object in it, and the object what was said before. Each time around that's quoted once more, and its
+    # quotes with it: for 70 turns the script wrote 134 MB. So all of them begin anew now and then.
+    if i % 9 == 8 {
+      said = "none"
+      was = said
+      o.x = i
+      o.y = i
+    }
     try {
       if i % 3 == 1 { cough "no ${i}" }
       if i % 3 == 2 { cough {message: [i, o], line: 0} }

@@ -171,6 +171,9 @@ pub(super) struct Given<'a> {
     pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+    /// What [`Walk::was_reached_by`], [`Walk::may_hang_on`] and [`Walk::hangs_on`] say, in a build
+    /// in which they don't look ([`Mode::HeldLate`], [`Mode::HeldEarly`]).
+    pub(super) holds_early: Option<bool>,
     /// What bodies have in common stays in its registers over a call, so that a body which
     /// audits itself has something to ask there
     /// ([`Backend::keeps_the_common`](crate::backend::Backend::keeps_the_common)).
@@ -378,9 +381,6 @@ struct Walk<'a> {
     /// The answers of `m.has(k)`, by their numbers: the map, the key and the place that was
     /// asked about ([`Keyed`]).
     answers: BTreeMap<usize, (Value, Value, Value)>,
-    /// By its payload, what each value was read out of: which list or map, and by which
-    /// field or as an item.
-    out_of: BTreeMap<usize, (Value, By)>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
     /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
@@ -581,7 +581,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
         answers: BTreeMap::new(),
-        out_of: BTreeMap::new(),
         made: BTreeSet::new(),
         keys_of: Vec::new(),
         known_keys: BTreeMap::new(),
