@@ -1,0 +1,80 @@
+# A function that is handed to another goes in place where it's called, and a `map` or a `filter` in it
+# is a loop there. What that loop's function calls by its name can stop in the middle: it meets
+# another kind of value, or raises. Then each call around it gets a frame, and each has to have
+# its own function in it, also where that one calls nobody itself.
+#
+# A place holds what four functions need and no more, so each way has its own two functions here.
+
+pull deep(n) {
+  if n < 1 { snuff 1 }
+  snuff deep(n - 1) + n
+}
+
+pull some(y) {
+  roll t = 0
+  for k in 0..3 { t += y }
+  if y % 5 == 4 { snuff "s${y}" }
+  if y % 11 == 10 { cough "no ${y}" }
+  snuff t + deep(y % 4)
+}
+
+pull each_mapped(xs, start, f) {
+  roll a = start
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull mapped(xs) {
+  snuff each_mapped(xs, [], pack(a, x) => a + [x, x + 1, x + 2].map(pack(y) => some(y)))
+}
+
+pull each_kept(xs, start, f) {
+  roll a = start
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull kept(xs) {
+  snuff each_kept(xs, [], pack(a, x) => a + [x, x + 1, x + 2].filter(pack(y) => some(y) != 4))
+}
+
+# Two are handed over, and the other one is called in the same turn.
+pull with_another(xs, f, g) {
+  roll a = []
+  for x in xs { a = f(a + [g(x)], x) }
+  snuff a
+}
+pull beside(xs) {
+  snuff with_another(xs, pack(a, x) => a + [x, x + 1].map(pack(y) => some(y)), some)
+}
+
+# One call further in.
+pull each_of(xs, start, f) {
+  roll a = start
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull added(xs, f) { snuff each_of(xs, [], pack(a, x) => a + f(x)) }
+pull further(xs) {
+  snuff added(xs, pack(x) => [x, x + 1].map(pack(y) => some(y)))
+}
+
+# And one that has something of the function around it.
+pull each_shared(xs, start, f) {
+  roll a = start
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull sharing(xs) {
+  stick more = xs[0] % 2
+  snuff each_shared(xs, [], pack(a, x) => a + [x, more].map(pack(y) => some(y + more)))
+}
+
+for i in 0..60 {
+  stick xs = [i % 9, i % 5 + 1, i % 3]
+  roll all = []
+  try { all.push(mapped(xs)) } ashtray e { all.push([e.kind, e.message, e.line]) }
+  try { all.push(kept(xs)) } ashtray e { all.push([e.kind, e.message, e.line]) }
+  try { all.push(beside(xs)) } ashtray e { all.push([e.kind, e.message, e.line]) }
+  try { all.push(further(xs)) } ashtray e { all.push([e.kind, e.message, e.line]) }
+  try { all.push(sharing(xs)) } ashtray e { all.push([e.kind, e.message, e.line]) }
+  if i % 12 == 5 { for one in all { exhale i, one } }
+}
