@@ -153,13 +153,16 @@ impl Walk<'_> {
         if !reg.may_lose_it() || reg.counted {
             return false;
         }
+        if let Some(says) = self.g.holds_early {
+            return says;
+        }
         let mut at = reg.what.at();
         for _ in 0..DEEP {
             let Some(block) = at else { return false };
             if what.at() == at {
                 return true;
             }
-            at = self.out_of.get(&block.index()).map(|(of, _)| *of);
+            at = self.picture.came_from(block).map(|out| out.of);
         }
         false
     }

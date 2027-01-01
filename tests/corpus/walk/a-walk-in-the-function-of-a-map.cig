@@ -1,0 +1,76 @@
+# A walk of the script's own in the function that a list's `map` or `filter` is given, with a function that nobody
+# makes. The registers of the builtin's walk lie behind all of the function's own, and behind those begin the ones
+# of the function that it calls, and of the walk in there.
+pull fold(xs, f) {
+  roll a = 0
+  for x in xs { a = f(a, x) }
+  snuff a
+}
+pull each(xs, f) {
+  for x in xs { f(x) }
+}
+
+pull sums(rows) {
+  snuff rows.map(pack(row) => fold(row, pack(a, x) => a + x))
+}
+exhale sums([[1, 2], [3], []]), sums([])
+
+# What is taken from around by the one and by the other.
+pull wide(rows, k, n) {
+  roll t = 0
+  for i in 0..n {
+    stick all = rows.map(pack(row) => fold(row, pack(a, x) => a + x * k) + i)
+    t += all.len() + all[i % all.len()]
+  }
+  snuff t
+}
+exhale wide([[1, 2], [3]], 2, 5), wide([[1.5], [2, 4]], 3, 3)
+
+pull large(rows, most) {
+  roll all = []
+  for i in 0..4 {
+    all.push(rows.filter(pack(row) => fold(row, pack(a, x) => a + x * i) > most).len())
+  }
+  snuff all
+}
+exhale large([[1, 2], [3], [], [4, 4]], 5)
+
+# A variable that both write to, one that each turn has anew, and an error in the middle.
+pull counted(rows) {
+  roll n = 0
+  stick all = rows.map(pack(row) {
+    roll own = 0
+    each(row, pack(x) {
+      n += x
+      own += 1
+    })
+    snuff [n, own]
+  })
+  snuff [n, all]
+}
+exhale counted([[1, 2], [3], []]), counted([[5]])
+
+pull checked(rows, n) {
+  roll all = []
+  for i in 0..n {
+    try {
+      all.push(rows.map(pack(row) => fold(row, pack(a, x) {
+        if x == i { cough "at ${a}, ${row.len()}" }
+        snuff a + x
+      })))
+    } ashtray e { all.push(e.message) }
+  }
+  snuff all
+}
+exhale checked([[1, 2], [3, 1]], 4)
+
+# A walk in a walk in there, and the builtin's walk in the function of another one.
+pull deep(all) {
+  roll t = 0
+  stick lens = all.map(pack(rows) {
+    each(rows, pack(row) { each(row, pack(x) { t += x }) })
+    snuff rows.map(pack(row) => fold(row, pack(a, x) => a + x + t))
+  })
+  snuff [t, lens]
+}
+exhale deep([[[1, 2], [3]], [[4]], []])
