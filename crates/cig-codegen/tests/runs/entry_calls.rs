@@ -105,13 +105,12 @@ impl Script {
         // there is: what the context says before it is nobody's.
         let mut ctx = Context::new(STEPS, 1_000_000);
         ctx.frame = regs.as_mut_ptr().cast();
-        ctx.regs_end = regs.as_ptr_range().end.cast();
         ctx.ways = host.ways.as_ptr();
         ctx.functions = self.functions.first();
-        let mut records = vec![Frame::default(); 1 + calls];
+        let mut records = vec![Frame::default(); 2 + calls];
         records[0].marks = HERE;
         let records = records.as_mut_ptr_range();
-        (ctx.top, ctx.top_end) = (records.start, records.end);
+        (ctx.top, ctx.top_end) = (records.start, records.end.wrapping_sub(1));
         host.frame = Some((regs.as_mut_ptr(), regs.len()));
         let (on, lent) = (Record::Ours(None), (&args, &mut gave));
         let what = self.code.enter_called(body, on, lent, &mut ctx, host);

@@ -15,8 +15,8 @@
 
 use super::check::bytes;
 use super::{
-    Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op, Step,
-    Type, Value, TWO_TO_63,
+    Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op, Sig,
+    Step, Type, Value, COMMON, CONTEXT_STEPS, TWO_TO_63,
 };
 use crate::backend::Fault;
 
@@ -147,6 +147,29 @@ impl State<'_> {
         vs.iter().map(|v| self.of(*v)).collect()
     }
 
+    /// A call by that signature, which `call` makes. A body has what is common to all of them
+    /// [further on](super::Signature::further) for as long as it takes.
+    fn called(
+        &self,
+        sig: Sig,
+        args: &[Value],
+        call: impl FnOnce(&[u64]) -> Result<Vec<u64>, String>,
+    ) -> Result<Vec<u64>, Stopped> {
+        let sig = &self.f.signatures[sig.index()];
+        let mut args = self.all(args);
+        if !sig.is_a_body {
+            return call(&args).map_err(unsaid);
+        }
+        let further = sig.further.map(|n| i64::from(n) as u64);
+        let common = args.iter_mut().zip(further);
+        common.for_each(|(v, more)| *v = v.wrapping_add(more));
+        let mut gave = call(&args).map_err(unsaid)?;
+        let own = gave.len() - COMMON;
+        let common = gave[own..].iter_mut().zip(further);
+        common.for_each(|(v, more)| *v = v.wrapping_sub(more));
+        Ok(gave)
+    }
+
     fn float(&self, v: Value) -> f64 {
         f64::from_bits(self.of(v))
     }
@@ -186,6 +209,7 @@ impl State<'_> {
                     CheckedOp::Add => x.overflowing_add(y),
                     CheckedOp::Sub => x.overflowing_sub(y),
                     CheckedOp::Mul => x.overflowing_mul(y),
+                    CheckedOp::Take => (x.wrapping_sub(y), x < y),
                 };
                 return Ok(vec![made as u64, u64::from(over)]);
             }
@@ -271,6 +295,11 @@ impl State<'_> {
                 world.store(at, n, self.of(*v)).map_err(unsaid)?;
                 return Ok(Vec::new());
             }
+            Op::HandBack(steps, ctx) => {
+                let at = aligned(place(*ctx, CONTEXT_STEPS), 8)?;
+                world.store(at, 8, self.of(*steps)).map_err(unsaid)?;
+                return Ok(Vec::new());
+            }
             Op::SlotLoad(slot, offset) => {
                 let word = *self.word(slot.index(), *offset)?;
                 word.ok_or_else(|| unsaid("a slot nobody wrote to"))?
@@ -281,12 +310,12 @@ impl State<'_> {
                 return Ok(Vec::new());
             }
             Op::Call(func, args) => {
-                let callee = self.f.callees[func.index()].0;
-                return world.call(callee, &self.all(args)).map_err(unsaid);
+                let (callee, sig) = self.f.callees[func.index()];
+                return self.called(sig, args, |args| world.call(callee, args));
             }
-            Op::CallAt(_, at, args) => {
+            Op::CallAt(sig, at, args) => {
                 let at = self.of(*at);
-                return world.call_at(at, &self.all(args)).map_err(unsaid);
+                return self.called(*sig, args, |args| world.call_at(at, args));
             }
         }])
     }
