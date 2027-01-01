@@ -53,6 +53,7 @@ walk/a-field-that-stays	65315	67924	0
 walk/a-finally-for-errors-beside-one-for-all	2838	2838	1
 walk/a-finally-on-every-way-out	25035	25291	2
 walk/a-finally-that-a-snuff-comes-through	4490	4490	0
+walk/a-frame-of-another-function	5894	5894	0
 walk/a-function-by-its-own-name	497	497	0
 walk/a-function-in-a-walk-stops	7317	7317	0
 walk/a-function-walks-by-its-name	15960	15960	0
@@ -63,6 +64,7 @@ walk/a-key-is-known-where-ways-meet	41461	41461	0
 walk/a-key-more-and-a-loop	458148	458561	0
 walk/a-key-that-is-not-there	3778	3778	0
 walk/a-large-map-is-true	1382	1382	0
+walk/a-list-as-long-as-it-is-to-be	19641	19641	0
 walk/a-list-ends-before-its-loop	36693	37595	0
 walk/a-list-from-data-with-two-holders	36	36	0
 walk/a-list-or-a-map	391	391	0
@@ -78,6 +80,7 @@ walk/a-map-has-its-own-len-in-a-try	99204	99524	11
 walk/a-map-with-keys-and-fields	10456	10456	0
 walk/a-method-of-both	1698	1698	0
 walk/a-method-of-its-own	44	44	0
+walk/a-method-that-calls-itself	353	353	0
 walk/a-new-key-and-the-old-places	400	400	0
 walk/a-new-key-aside	449	449	0
 walk/a-number-in-a-field	91353	89348	0
@@ -92,6 +95,7 @@ walk/a-try-in-each-turn	97838	87745	0
 walk/a-turn-ends-behind-a-catch	64	64	0
 walk/a-value-that-moves	4676	4676	1
 walk/a-value-too-large-is-an-error	293570	293652	0
+walk/a-walk-in-a-function-that-was-handed	38799	38799	0
 walk/a-way-aside-gives-it-back	1397	1397	0
 walk/a-way-that-knows-the-answer	1272	1272	0
 walk/an-item-from-the-end	42657	42657	5
@@ -115,6 +119,7 @@ walk/one-character-of-a-text	26191	26191	0
 walk/one-large-list-around-a-loop	3653	3653	0
 walk/one-large-list-by-an-object	3040	3040	0
 walk/one-large-list-from-turn-to-turn	3050	3050	0
+walk/one-large-list-now-and-then	6555	6555	0
 walk/one-list-two-names	1230	1230	0
 walk/one-map-two-names	800	800	0
 walk/one-thing-so-many-times	120810	120815	0
@@ -159,6 +164,7 @@ walk/what-goes-in-front-of-a-walk	715	715	0
 walk/what-grows-in-its-place	213610	213653	0
 walk/what-hangs-on-what-holds-itself	11649	11649	0
 walk/what-is-expected-is-no-proof	3647	3647	0
+walk/what-is-held-before-it-goes	18000	18000	0
 walk/what-is-loaded-before-a-loop	1995	1995	0
 walk/what-is-looked-for-in-a-text	19440	19440	2
 walk/what-is-made-in-place	2245	2245	0

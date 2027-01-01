@@ -58,7 +58,7 @@ pub(super) fn is_read_by(read: &Op, v: Value, step: &Step) -> bool {
         Op::IntOp(IntOp::Add | IntOp::And | IntOp::Or, x, y) => is_word && is_one(x, y),
         Op::IntOp(IntOp::Sub, x, y) => is_word && is_second(x, y),
         Op::Checked(CheckedOp::Add | CheckedOp::Mul, x, y) => is_one(x, y),
-        Op::Checked(CheckedOp::Sub, x, y) => is_second(x, y),
+        Op::Checked(CheckedOp::Sub | CheckedOp::Take, x, y) => is_second(x, y),
         Op::FloatOp(FloatOp::Add | FloatOp::Mul, x, y) => is_one(x, y),
         Op::FloatOp(FloatOp::Sub | FloatOp::Div, x, y) => is_second(x, y),
         Op::Sqrt(x) | Op::ToFloat(x) | Op::Widen(_, x) => *x == v,

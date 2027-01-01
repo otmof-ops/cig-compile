@@ -243,54 +243,48 @@ impl Walk<'_> {
     /// variable.
     fn finds_shape(&mut self, b: &mut Builder, at: (u32, u32)) -> Made<Variable> {
         let shape = b.declare_var(types::I32);
-        let not_yet = b.ins().iconst(types::I32, 0);
-        b.def_var(shape, not_yet);
-        let on = self.like_this_one(b);
         let others = self.g.reach.alike(at).to_vec();
+        // The cells of a function that isn't loaded are zeros, as that of a literal is
+        // before its first map.
         let (cells, cell) = self.literals_place(b, at)?;
-        // Nobody has said where they are before the function is loaded.
-        let (there, mut next) = (self.like_this_one(b), on);
-        if !others.is_empty() {
-            next = b.create_block();
-            b.set_cold_block(next);
-        }
-        b.ins().brif(cells, there, next);
-        b.switch_to_block(there);
         let of = b.ins().load(types::I32, cells, cell);
+        b.def_var(shape, of);
         if others.is_empty() {
-            b.def_var(shape, of);
-        } else {
-            let has = self.like_this_one(b);
-            b.ins().brif(of, has, next);
-            b.switch_to_block(has);
-            b.def_var(shape, of);
+            return Ok(shape);
         }
-        b.ins().jump(on, &[]);
+        let (on, mut next) = (self.like_this_one(b), b.create_block());
+        b.set_cold_block(next);
+        b.ins().brif(of, on, next);
         for other in others {
             b.switch_to_block(next);
-            let [there, found, keeps] = [(); 3].map(|()| b.create_block());
+            let [found, keeps] = [(); 2].map(|()| b.create_block());
             next = b.create_block();
-            for block in [there, found, keeps, next] {
+            for block in [found, keeps, next] {
                 b.set_cold_block(block);
             }
             let place = self.literals_place(b, other)?;
-            b.ins().brif(place.0, there, next);
-            b.switch_to_block(there);
             let of = b.ins().load(types::I32, place.0, place.1);
             b.ins().brif(of, found, next);
             b.switch_to_block(found);
             b.def_var(shape, of);
-            b.ins().brif(cells, keeps, on);
+            // Those zeros are everybody's.
+            let is_loaded = self.is_loaded(b, at.0)?;
+            b.ins().brif(is_loaded, keeps, on);
             b.switch_to_block(keeps);
             b.ins().store(of, cells, cell);
             b.ins().jump(on, &[]);
         }
-        if next != on {
-            b.switch_to_block(next);
-            b.ins().jump(on, &[]);
-        }
+        b.switch_to_block(next);
+        b.ins().jump(on, &[]);
         b.switch_to_block(on);
         Ok(shape)
+    }
+
+    /// Whether function `func` is loaded: null where not.
+    fn is_loaded(&self, b: &mut Builder, func: u32) -> Made<Value> {
+        let row = called::row(func, ROW_CONSTS).ok_or(called::TOO_HIGH)?;
+        let rows = b.use_var(self.rows);
+        Ok(b.ins().load(ADDRESS, rows, row))
     }
 
     /// A block that runs as seldom or as often as the one that is being filled.
@@ -302,9 +296,12 @@ impl Walk<'_> {
         block
     }
 
-    /// Where the literal at `at` keeps the shape of its maps: behind an address that is null as
-    /// long as its function isn't loaded.
+    /// Where the literal at `at` keeps the shape of its maps: in a cell of its function, or,
+    /// as long as that isn't loaded, in one of nobody's ([`cig_native::layout::CELLS_AT_LEAST`]).
     fn literals_place(&self, b: &mut Builder, (func, pc): (u32, u32)) -> Made<(Value, i32)> {
+        if func != self.g.func && pc >= cig_native::layout::CELLS_AT_LEAST {
+            return Err(format!("the literal at pc {pc} lies too far on"));
+        }
         let cells = match func == self.g.func {
             true => b.use_var(self.cells),
             false => {
@@ -1922,6 +1919,7 @@ impl Walk<'_> {
         // Whoever was lent the item holds it from here on, for the register's place may let
         // go of it first.
         self.hold_what_is_lent(b, (pc, next), By::Item, Some(block));
+        self.picture.goes_from(Some(By::Item));
         let list = self.ask_list(b, block);
         let (tag, bits) = (b.declare_var(types::I8), b.declare_var(types::I64));
         let [none, has, on] = [(); 3].map(|()| b.create_block());

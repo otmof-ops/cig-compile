@@ -402,6 +402,18 @@ impl Weight {
         }
     }
 
+    /// Of a function of the script's that calls one of the weight `its`, which it's handed, for
+    /// each turn of a loop: that's as many as a builtin's walk is taken for.
+    pub(crate) fn handed(self, its: Weight) -> Weight {
+        const ITEMS: u32 = 4;
+        let of = |own: u32, its: u32| own.saturating_add(ITEMS.saturating_mul(its));
+        Weight {
+            native: of(self.native, its.native),
+            interp: of(self.interp, its.interp),
+            quiet: false,
+        }
+    }
+
     /// Of a call that goes to one of several functions, `of` each: the mean,
     /// since nobody counted how often each is called, and a question in front
     /// of each. `None` of none.
