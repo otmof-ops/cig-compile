@@ -135,6 +135,58 @@ fn what_a_register_is_lent_is_held_while_a_function_is_made() {
     }
 }
 
+/// `fn(tree, keep, rare) { stick part = tree.v; keep.w; if rare { keep.w = part; snuff keep.w }; stick
+/// made = pack() => keep; keep.w; snuff part }`. On the way that is seldom taken `part` was read out of
+/// `keep` as well, which is read again behind the function. On the other one it hangs on nothing that
+/// stays, and has a holder more meanwhile, whichever of the two ways the code has first.
+#[test]
+fn what_hangs_on_something_on_another_way_is_held_on_this_one() {
+    let rare = [
+        Instr::abc(Op::SETFIELD, 1, 1, 3),
+        Instr::abc(Op::GETFIELD, 6, 1, 1),
+        Instr::abc(Op::RET, 6, 0, 0),
+    ];
+    let usual = [
+        Instr::abx(Op::CLOSURE, 4, 0),
+        Instr::abc(Op::GETFIELD, 5, 1, 1),
+        Instr::abc(Op::RET, 3, 0, 0),
+    ];
+    for mode in MODES {
+        for (test, first, other, end) in [(Op::TESTN, rare, usual, 8), (Op::TEST, usual, rare, 5)] {
+            let mut code = vec![
+                Instr::abc(Op::GETFIELD, 3, 0, 0),
+                Instr::abc(Op::GETFIELD, 5, 1, 1),
+                Instr::asbx(test, 2, 3),
+            ];
+            code.extend(first);
+            code.extend(other);
+            let mut f = function(7, 3, code);
+            f.constants = ["v", "w"].map(|s| Constant::Str(s.into())).to_vec();
+            f.children = vec![over_registers(&[1])];
+            let (code, rows) = load(&module(f), Rule::Every, mode);
+            let part = list_of(ints(&[1]));
+            let tree = whole(&record(&[("v", part.clone())]));
+            let keep = whole(&record(&[("w", Value::Null)]));
+            let mut sites = vec![found(shape_of(&keep), 0); 256];
+            sites[0] = found(shape_of(&tree), 0);
+            let mut frame = vec![tree, keep, Value::bool(false)];
+            frame.resize(7, Value::Null);
+            let mut host = Recording {
+                sites,
+                function_returns: vec![Some(a_function())],
+                watched: Some(part.clone()),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(end), "{mode:?} {test:?}");
+            // The tree has it, this test, and whoever watches.
+            assert_eq!(host.held_at_builtin, [3 + 1], "{mode:?} {test:?}");
+            drop((frame, host));
+            assert_eq!(holders(&part), 1, "{mode:?} {test:?}");
+        }
+    }
+}
+
 /// Where the runtime has none to give the body leaves in front of it, and the bytecode makes it.
 /// All that the function captures lies in the frame then, held as it was before.
 #[test]

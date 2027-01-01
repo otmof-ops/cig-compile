@@ -4,10 +4,14 @@
 //! What is looked up of a function before the first byte of it is made:
 //! everything that a pass from front to back cannot see yet.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use super::fold::Constant;
 use super::lists::{Lists, Made};
 use super::live::{each_of, has, put, Live};
-use crate::ir::{Block, End, Function, Step, Value, Variable};
+use super::ways::Ways;
+use crate::ir::{Block, End, Function, Step, Value, Variable, COMMON_STEPS};
 
 /// What a value is wherever it is used, so that it needs no place.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,33 +91,19 @@ impl Known {
 
         // The blocks a way leads to, each after all that it leads to but for
         // the ways back of loops.
-        let (mut reached, mut after) = (vec![false; blocks], Vec::new());
-        let mut open = vec![(first, false)];
-        while let Some((block, left)) = open.pop() {
-            if left {
-                after.push(block);
-                continue;
-            }
-            if std::mem::replace(&mut reached[block.index()], true) {
-                continue;
-            }
-            open.push((block, true));
-            each_way(block, &mut |to| {
-                if !reached[to.index()] {
-                    open.push((to, false));
-                }
-            });
-        }
+        let circles = Ways::from(blocks, first, each_way);
+        let after: Vec<Block> = circles.order.iter().rev().copied().collect();
 
         // The order the code lies in, and where each block is entered from.
         // Those that were laid apart lie behind the others that run.
         // Those that hardly ever run lie last, each behind all that lead to it but for
         // the ways back: whoever filled them did so in an order of its own.
-        let there = |block: &Block| reached[block.index()] && !f.is_cold(*block);
+        let there = |block: &Block| circles.is_reached(*block) && !f.is_cold(*block);
         let warm = f.filled().filter(there);
         let (apart, warm): (Vec<Block>, Vec<Block>) = warm.partition(|block| f.is_apart(*block));
-        let cold = after.iter().rev().copied();
+        let cold = circles.order.iter().copied();
         let cold: Vec<Block> = cold.filter(|block| f.is_cold(*block)).collect();
+        let warm = in_line(&warm, blocks, &circles, each_way);
         let order = [warm, apart, cold].concat();
         if order.first() != Some(&first) {
             return Err("the first block is cold".to_string());
@@ -395,8 +385,14 @@ impl Known {
         self.needs = needs;
     }
 
+    /// Whether the way from the one to the other goes back in a loop that runs.
+    pub fn goes_back(&self, f: &Function, from: Block, to: Block) -> bool {
+        self.place[to.index()] <= self.place[from.index()] && !f.is_cold(to) && !f.is_cold(from)
+    }
+
     /// Whether `var` is written on a way to `block`, further down than where its ways
-    /// parted.
+    /// parted; or is the one of the steps that are left, and a body was called there. (Other steps
+    /// are in the register then, and it's the only one that this variable ever has.)
     pub fn is_changed(&self, block: Block, var: Variable) -> bool {
         let changed = &self.changed[block.index()];
         let found = changed.binary_search_by_key(&var.index(), |var| var.index());
@@ -424,6 +420,7 @@ impl Known {
                 changed.push(var);
             }
         };
+        let steps = f.common().map(|common| common[COMMON_STEPS]);
         let sorted = |mut changed: Vec<Variable>| {
             changed.sort_unstable_by_key(|var| var.index());
             changed
@@ -442,9 +439,14 @@ impl Known {
             for var in &self.changed[last.index()] {
                 add(*var);
             }
-            for step in f.steps_of(last) {
-                if let Step::Write(var, _) = f.step(step).0 {
-                    add(*var);
+            for at in f.steps_of(last) {
+                let step = f.step(at).0;
+                match (step, steps) {
+                    (Step::Write(var, _), _) => add(*var),
+                    (_, Some(steps)) if f.calls_by(step).is_some_and(|sig| sig.is_a_body) => {
+                        add(steps);
+                    }
+                    _ => {}
                 }
             }
             if rejoined[last.index()] {
@@ -528,6 +530,9 @@ enum Does {
     Makes(Variable),
     Reads(Variable),
     Writes(Variable),
+    /// The call of a body, which gives back other steps in the place of the variable for those.
+    /// What the variable had is asked for as before.
+    Loses(Variable),
     /// A call in a block that runs, which may use the registers.
     Calls,
 }
@@ -549,10 +554,13 @@ impl Known {
     /// counts as one that is.
     ///
     /// What is in a variable's place changes only where the variable is
-    /// written. So two variables meet where one is written while the other's
-    /// place is taken, and where both are asked for from the function's first
-    /// step on; and where two do not meet, nothing of the one is anywhere
-    /// when the other is written. The emitters hold themselves to that.
+    /// written, and in the steps' place also where a body is called: it gives
+    /// back its own there, whoever asks for the older ones. So two variables
+    /// meet where one is written while the other's place is taken, and the
+    /// steps' variable meets those whose place is taken behind such a call;
+    /// and any two do that are both asked for from the function's first step
+    /// on. Where two do not meet, nothing of the one is anywhere when the
+    /// place changes for the other. The emitters hold themselves to that.
     pub fn lives(&self, f: &Function, is_asked: impl Fn(Variable) -> bool) -> Lives {
         const NONE: u32 = u32::MAX;
         /// In the place of a variable that nobody asks about.
@@ -646,6 +654,10 @@ impl Known {
                 step.each_use(|v| does.extend(numbered(v.index()).map(Does::Uses)));
                 does.extend(makes.flat_map(|v| numbered(v as usize)).map(Does::Makes));
                 let its = |var: &Variable| its(*var).map(crate::ir::variable);
+                if f.calls_by(step).is_some_and(|sig| sig.is_a_body) {
+                    let steps = f.common().map(|common| common[COMMON_STEPS]);
+                    does.extend(steps.and_then(|var| its(&var)).map(Does::Loses));
+                }
                 does.extend(match step {
                     Step::Write(var, _) => its(var).map(Does::Writes),
                     Step::Read(var) => its(var).map(Does::Reads),
@@ -740,6 +752,7 @@ impl Known {
                         meets(&mut meet, var, &now, &held);
                         put(&mut now, var, false);
                     }
+                    Does::Loses(var) => meets(&mut meet, var, &now, &held),
                     Does::Reads(var) => put(&mut now, var, true),
                     Does::Calls => {
                         for ((over, now), held) in over_a_call.iter_mut().zip(&now).zip(&held) {
@@ -803,6 +816,82 @@ fn may_use_registers(f: &Function, op: &crate::ir::Op) -> bool {
         _ => return false,
     };
     !f.signatures()[sig.index()].keeps_registers
+}
+
+/// The order that the code of the blocks in `filled` lies in, which has those that run as they
+/// were filled.
+///
+/// Each lies behind all that lead to it, but for the ways back of loops, and a loop's blocks lie
+/// together. If a block goes on in one that may come now, that one is the next, so that nobody
+/// jumps there. Otherwise it's the one that was filled first.
+fn in_line(
+    filled: &[Block],
+    blocks: usize,
+    circles: &Ways,
+    each_way: impl Fn(Block, &mut dyn FnMut(Block)),
+) -> Vec<Block> {
+    const NOT: usize = usize::MAX;
+    let mut number = vec![NOT; blocks];
+    for (n, block) in filled.iter().enumerate() {
+        number[block.index()] = n;
+    }
+    // How many ways to each block come from one that is still to be laid.
+    let mut waits = vec![0u32; blocks];
+    for block in &circles.order {
+        each_way(*block, &mut |to| {
+            waits[to.index()] += u32::from(circles.is_before(*block, to));
+        });
+    }
+    // Those that may come now, for each loop the ones that are in it and in none inside. A
+    // loop's own first block is among those of the loop around it, and in no loop is number 0.
+    let of = |circle: Option<Block>| circle.map_or(0, |first| first.index() + 1);
+    let mut ready = vec![BinaryHeap::new(); blocks + 1];
+    let mut laid = Vec::with_capacity(filled.len());
+    let mut is_laid = vec![false; filled.len()];
+    let mut next = (!filled.is_empty()).then_some(0);
+    while let Some(n) = next.take() {
+        let block = filled[n];
+        is_laid[n] = true;
+        laid.push(block);
+        let here = circles.inside(block);
+        // One that isn't laid here at all, since it hardly ever runs, is gone past.
+        let mut open = vec![block];
+        while let Some(from) = open.pop() {
+            each_way(from, &mut |to| {
+                if !circles.is_before(from, to) {
+                    return;
+                }
+                waits[to.index()] -= 1;
+                if waits[to.index()] != 0 {
+                    return;
+                }
+                let (at, mut circle) = (number[to.index()], circles.around(to));
+                if at == NOT {
+                    return open.push(to);
+                }
+                if from == block && circle == here && next.is_none_or(|n| at < n) {
+                    next = Some(at);
+                }
+                // (One that waited for somebody outside of its loop, which was left by then.)
+                while let Some(first) = circle.filter(|first| !circles.is_in(block, *first)) {
+                    circle = circles.around(first);
+                }
+                ready[of(circle)].push(Reverse(at));
+            });
+        }
+        let mut circle = here;
+        while next.is_none() {
+            next = std::iter::from_fn(|| ready[of(circle)].pop())
+                .map(|Reverse(n)| n)
+                .find(|n| !is_laid[*n]);
+            match circle {
+                Some(first) => circle = circles.around(first),
+                None => break,
+            }
+        }
+    }
+    debug_assert_eq!(laid.len(), filled.len(), "a block that nobody laid");
+    laid
 }
 
 fn place(order: &[Block], blocks: usize) -> Vec<usize> {

@@ -535,6 +535,32 @@ closure made: ints floats both
     stick f = pack(x) => x + i
     s = f(d[i % 5])
 
+walk of its own: ints floats both
+    each(d, pack(x) { s += x })
+
+walk of its own that gives something: ints floats both
+    s = fold(d, 0, pack(a, x) => a + x * i)
+
+walk of its own handed on: ints floats both
+  before stick o = {all: d}
+    each_of(o, pack(x) { s += x })
+
+walk of its own that ends early: ints floats both texts
+    if until(d, pack(x) => x == d[3]) == d[3] {
+      s += 1
+    }
+
+walk of its own with a list for it: ints floats both texts
+    s += kept(d, pack(x) => [x]).len()
+
+walk of its own in a function that is called: ints floats both
+    s = added(d)
+
+map that counts: ints floats both texts
+  before roll c = 0
+  gives c
+    s += d.map(pack(x) { c += 1; snuff x }).len()
+
 closure called: ints floats both
   before stick f = pack(x) => x + 1
     s = f(d[i % 5])
