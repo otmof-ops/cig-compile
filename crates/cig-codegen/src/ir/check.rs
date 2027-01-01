@@ -13,6 +13,7 @@
 //! - at every end as many values as the block it goes on in takes, and of
 //!   the types that one takes;
 //! - its first block entered by its call alone;
+//! - if it is a body, variables for what all bodies have in common, and if not, no call of one;
 //! - no slot read or written but a whole word of its own.
 //!
 //! What it cannot see is what the numbers are: whether an address is one,
@@ -20,14 +21,16 @@
 
 use super::{
     Block, CheckedOp, End, Function, IntCC, IntImmOp, IntOp, Op, Signature, Slot, Step, Type,
-    Value, Variable, ADDRESS,
+    Value, Variable, ADDRESS, COMMON,
 };
 use Type::{F64, I32, I64, I8};
 
 impl Function {
     /// The first thing found wrong with it, by the number of its step.
     pub fn check(&self) -> Result<(), String> {
-        Check::of(self)?.steps()
+        let check = Check::of(self)?;
+        check.is_as_it_says()?;
+        check.steps()
     }
 }
 
@@ -210,7 +213,33 @@ impl<'a> Check<'a> {
         if sig.keeps_registers && !sig.returns.is_empty() {
             return Err("it keeps the registers and returns something".to_string());
         }
+        if sig.is_a_body && self.f.common.is_none() {
+            return Err("a body is called by what is none".to_string());
+        }
+        if !sig.is_a_body && sig.further != [0; COMMON] {
+            return Err("only a body's own words can be further on".to_string());
+        }
         self.all(args, &sig.params)
+    }
+
+    /// Whether the function is a body if it says so, and says which variables have what all bodies
+    /// have in common.
+    fn is_as_it_says(&self) -> Result<(), String> {
+        let sig = &self.f.signature;
+        let words = sig.params.len().checked_sub(COMMON);
+        let is_so = match (sig.is_a_body, self.f.common) {
+            (false, None) => true,
+            (true, Some(all)) => {
+                let as_it_is = |words| *sig == Signature::of_a_body(words);
+                let types = all.map(|var| self.variable(var));
+                words.is_some_and(as_it_is) && types[..] == sig.params[..COMMON]
+            }
+            _ => false,
+        };
+        match is_so {
+            true => Ok(()),
+            false => Err("a body without what all of them have in common".to_string()),
+        }
     }
 
     fn op(&self, op: &Op) -> Result<(), String> {
@@ -229,9 +258,11 @@ impl<'a> Check<'a> {
             }
             Op::IntImmOp(IntImmOp::Add | IntImmOp::Or | IntImmOp::Xor, x, _)
             | Op::IntCmpImm(_, x, _) => self.int(*x),
-            Op::Checked(CheckedOp::Add | CheckedOp::Sub | CheckedOp::Mul, x, y) => {
-                self.all(&[*x, *y], &[I64, I64])
-            }
+            Op::Checked(
+                CheckedOp::Add | CheckedOp::Sub | CheckedOp::Mul | CheckedOp::Take,
+                x,
+                y,
+            ) => self.all(&[*x, *y], &[I64, I64]),
             Op::FloatOp(_, x, y) | Op::FloatCmp(_, x, y) => self.all(&[*x, *y], &[F64, F64]),
             Op::FloatNeg(x) | Op::Sqrt(x) => self.is(*x, F64),
             Op::ToFloat(x) => self.is(*x, I64),
@@ -266,6 +297,10 @@ impl<'a> Check<'a> {
             Op::Load(_, at, _) | Op::Load16(at, _) | Op::Load32(at, _) | Op::Store(_, at, _) => {
                 self.is(*at, ADDRESS)
             }
+            Op::HandBack(steps, ctx) => match self.f.common {
+                Some(_) => self.all(&[*steps, *ctx], &[I64, ADDRESS]),
+                None => Err("steps are handed back by what is no body".to_string()),
+            },
             Op::SlotLoad(slot, offset) => self.in_slot(*slot, *offset),
             Op::SlotStore(v, slot, offset) => {
                 self.is(*v, I64)?;

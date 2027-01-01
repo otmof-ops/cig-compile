@@ -20,21 +20,27 @@ impl Walk<'_> {
             // Whoever would leave here has left in front of this, and the picture went on
             // without knowing what lies where.
             if self.picture.is_over {
-                Self::ends(b, self.g.at(exit.pc).pc);
+                self.ends(b, self.g.at(exit.pc).pc);
                 continue;
             }
-            self.whole(b, exit.pc);
+            self.leaves_whole(b, exit.pc);
             if exit.counts {
                 self.counts(b);
             }
             self.stops(b, Stop::At, exit.pc);
         }
-        for (older, end) in std::mem::take(&mut self.tails) {
+        // (To let go of something asks the runtime, and an audit may find a defect behind that.)
+        while let Some((older, end)) = self.tails.pop_first() {
             b.switch_to_block(end);
             self.give_up(b, &older);
             let stop = b.use_var(self.stop);
-            called::comes_back(b, stop);
+            self.comes_back(b, stop);
         }
+    }
+
+    /// The body comes back with `stop`, and with as many steps left as its variable says.
+    pub(super) fn comes_back(&mut self, b: &mut Builder, stop: Value) {
+        called::comes_back(b, [self.ctx, self.steps], stop);
     }
 
     /// The body comes back with `stop`, and the bytecode goes on at `pc`. That has written
@@ -50,10 +56,16 @@ impl Walk<'_> {
         let is_left = |r: &u32| !self.is_live(pc, *r) && given.iter().all(|lent| lent.to != *r);
         let mut older: BTreeSet<u32> = self.picture.waiting().filter(is_left).collect();
         if older.is_empty() {
-            return called::comes_back(b, stop);
+            return self.comes_back(b, stop);
         }
         older.extend(self.waiting.iter().copied().filter(is_left));
         let older: Vec<u32> = older.into_iter().collect();
+        self.ends_with(b, older, stop);
+    }
+
+    /// The body lets go of these registers and comes back with `stop`, where every way does that
+    /// lets go of the same ones.
+    pub(super) fn ends_with(&mut self, b: &mut Builder, older: Vec<u32>, stop: Value) {
         b.def_var(self.stop, stop);
         let end = *self.tails.entry(older).or_insert_with(|| {
             let end = b.create_block();

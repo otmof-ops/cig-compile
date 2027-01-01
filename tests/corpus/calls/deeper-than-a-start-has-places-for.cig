@@ -1,0 +1,66 @@
+# At a start there is a place each for the registers of 1,024 calls, and the rest is opened
+# for whoever goes deeper. A body that stands further below was told how many calls may nest
+# before that, and it has to hear of more, in whichever order small functions and large ones
+# come to it. Nothing that is printed here may depend on who made which call.
+pull small(n) {
+  if n == 0 { snuff 1 }
+  snuff small(n - 1) + 1
+}
+pull large(n, a, b) {
+  stick c = a + b
+  stick d = c * 2 - a
+  stick e = d + c - b
+  stick f = (a - b) * (c - d) + e
+  if n == 0 { snuff f + c }
+  stick g = large(n - 1, b % 7, (a + n) % 11)
+  stick h = g % 1000
+  snuff (h + c * d - e + f) % 100003
+}
+pull both(n, a) {
+  if n == 0 { snuff a }
+  if n % 2 == 0 { snuff both(n - 1, a + 1) }
+  snuff large(3, both(n - 1, a), n) % 50
+}
+pull held(f, n) {
+  if n == 0 { snuff f(0) }
+  snuff held(f, n - 1) + f(n) % 2
+}
+pull in_a_try(n, at) {
+  if n == at { cough "at " + str(n) }
+  try {
+    snuff in_a_try(n + 1, at) + 1
+  } ashtray e {
+    if n % 400 != 0 { cough e.message }
+    snuff n
+  }
+}
+pull with_a_list(n, xs) {
+  if n == 0 { snuff xs.len() }
+  roll t = 0
+  for x in xs { t += x }
+  snuff with_a_list(n - 1, [t % 5, n % 3]) + t % 2
+}
+
+# The loop is machine code from its first turns on, when no more than the places of a
+# start are open.
+pull all(depths) {
+  roll out = []
+  for n in depths {
+    out.push([n, small(n), large(n, 3, 4), both(n, 1), held(pack(x) => x + 1, n), with_a_list(n, [1, 2])])
+  }
+  snuff out
+}
+for line in all([1, 2, 3, 1000, 1020, 1021, 1022, 1023, 1024, 1025, 1026, 5, 3000, 1100, 2, 3900]) { exhale line }
+for at in [5, 399, 1023, 1024, 1025, 1030, 1700] { exhale at, in_a_try(0, at) }
+
+# What goes too deep fails at the same call, and the next one has all its room again.
+pull until_it_fails(f) {
+  try {
+    snuff f()
+  } ashtray e {
+    snuff [e.kind, e.message]
+  }
+}
+for turn in 0..3 {
+  exhale turn, until_it_fails(pack() => small(3990 + turn * 5)), until_it_fails(pack() => large(3985 + turn * 10, 1, 2))
+}
