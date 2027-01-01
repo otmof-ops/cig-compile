@@ -131,7 +131,7 @@ pub use backend::{BackEnd, For};
 pub use body::{
     bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_as,
     body_section_from, built_from, refusals_are_errors, Bodies, BodyOutcome, BodySection, Built,
-    HeldValue, Mode, OLDER_WAY, SECOND_WAY,
+    HeldValue, Mode, ALONE_WAY, OLDER_WAY, SECOND_WAY,
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;

@@ -1002,7 +1002,9 @@ message.
   every function, with machine code for every instruction that has
   any, whether it pays or not; `every-frame` and `every-checked` are
   that with every register kept in the frame, the second also holding
-  each type the compiler proved to the register's real value. A
+  each type the compiler proved to the register's real value;
+  `every-held-late` and `every-held-early` are `every` with a register
+  that is lent something holding it as late as it may, and as early. A
   program records which it was built with, and `cigcompile verify`
   compiles again with the same.
 - `CIGSCRIPT_HOME` — where cig keeps its state. The build index lives
